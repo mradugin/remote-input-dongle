@@ -1,5 +1,4 @@
-#ifndef NUS_SERVICE_H
-#define NUS_SERVICE_H
+#pragma once
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
@@ -67,4 +66,4 @@ private:
     void handleSerialData();
 };
 
-#endif // NUS_SERVICE_H 
+ 

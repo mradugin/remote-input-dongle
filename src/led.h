@@ -1,5 +1,4 @@
-#ifndef LED_H
-#define LED_H
+#pragma once
 
 #include <Arduino.h>
 #include <FastLED.h>
@@ -31,4 +30,4 @@ private:
     std::mutex mutex_;
 };
 
-#endif // LED_H 
+ 

@@ -4,13 +4,13 @@
 #include <NimBLEServer.h>
 #include <NimBLEUtils.h>
 #include <FastLED.h>
-#include "led.h"
-#include "usb_compat.h"
-#include "led_config.h"
-#include "remote_input_service.h"
-#include "device_info_service.h"
-#include "nus_service.h"
-#include "security_manager.h"
+#include "Led.h"
+#include "UsbCompat.h"
+#include "LedConfig.h"
+#include "RemoteInputService.h"
+#include "DeviceInfoService.h"
+#include "NusService.h"
+#include "SecurityManager.h"
 
 const uint8_t BootButtonPin = 0;  // ESP32-S3 boot button
 Bounce2::Button bootButton = Bounce2::Button();

@@ -1,5 +1,4 @@
-#ifndef LED_CONFIG_H
-#define LED_CONFIG_H
+#pragma once
 
 #include <FastLED.h>
 
@@ -13,4 +12,4 @@ const CRGB LedMouseEventColor           {CRGB::Green};
 const CRGB LedNusTxColor                {CRGB::White};
 const CRGB LedNusRxColor                {CRGB::Black};
 
-#endif // LED_CONFIG_H 
+ 

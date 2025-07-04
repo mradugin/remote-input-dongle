@@ -7,9 +7,9 @@
 #include <NimBLEDevice.h>
 #include <NimBLEServer.h>
 #include <NimBLEUtils.h>
-#include "led.h"
-#include "usb_compat.h"
-#include "led_config.h"
+#include "Led.h"
+#include "UsbCompat.h"
+#include "LedConfig.h"
 
 class LED;
 class USBHIDKeyboard;

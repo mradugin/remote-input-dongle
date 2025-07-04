@@ -1,7 +1,7 @@
-#include "nus_service.h"
-#include "led.h"
-#include "usb_compat.h"
-#include "led_config.h"
+#include "NusService.h"
+#include "Led.h"
+#include "UsbCompat.h"
+#include "LedConfig.h"
 
 void NusRxCallbacks::onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) {
     std::vector<uint8_t> value = pCharacteristic->getValue();

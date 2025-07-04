@@ -1,5 +1,4 @@
-#ifndef REMOTE_INPUT_SERVICE_H
-#define REMOTE_INPUT_SERVICE_H
+#pragma once
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
@@ -62,4 +61,4 @@ private:
     StatusCallbacks* statusCallbacks_;
 };
 
-#endif // REMOTE_INPUT_SERVICE_H 
+ 

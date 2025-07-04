@@ -1,5 +1,4 @@
-#ifndef USB_COMPAT_H
-#define USB_COMPAT_H
+#pragma once
 
 #include <Arduino.h>
 
@@ -45,6 +44,4 @@ public:
     void press(int buttons) {}
     void release() {}
 };
-#endif
-
-#endif // USB_COMPAT_H 
+#endif 

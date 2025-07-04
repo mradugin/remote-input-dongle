@@ -1,7 +1,7 @@
-#include "remote_input_service.h"
-#include "led.h"
-#include "usb_compat.h"
-#include "led_config.h"
+#include "RemoteInputService.h"
+#include "Led.h"
+#include "UsbCompat.h"
+#include "LedConfig.h"
 
 void KeyboardCallbacks::onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) {
     std::vector<uint8_t> value = pCharacteristic->getValue();

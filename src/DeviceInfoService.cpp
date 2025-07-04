@@ -1,4 +1,4 @@
-#include "device_info_service.h"
+#include "DeviceInfoService.h"
 
 // Device Information Service implementation
 DeviceInfoService::DeviceInfoService() {
