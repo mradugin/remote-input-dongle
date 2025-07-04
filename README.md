@@ -18,6 +18,7 @@ The Remote Input Dongle acts as a bridge between your mobile device and computer
 
 - **BLE Service**: Receives keyboard and mouse events from the host device over BLE
 - **USB HID Device**: Acts as a USB keyboard and mouse to send events to the target device
+- **Nordic UART Service**: Bridges BLE data to/from USB serial for bidirectional communication
 - **Secure Pairing**: BLE PIN-based authentication with physical confirmation
 - **Status Indicator**: Visual feedback for connection and pairing states
 
@@ -107,5 +108,12 @@ Follow the instructions in the Remote Input App to capture and forward keyboard 
 | **Keyboard** | `9eeba577-04b8-4dc6-aeef-a9ac12eddb68` | Write-only | Sends individual key events to USB |
 | **Mouse** | `9eeba577-04b8-4dc6-aeef-a9ac12eddb69` | Write-only | Sends mouse movement and button events to USB |
 | **Status** | `9eeba577-04b8-4dc6-aeef-a9ac12eddb6a` | Read-only | Returns device status (1 = ready) |
+
+#### Nordic UART Service (UUID: `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`)
+
+| Characteristic | UUID | Type | Description |
+|----------------|------|------|-------------|
+| **RX** | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` | Write-only | Receives data from BLE and sends to USB serial |
+| **TX** | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` | Notify | Sends data from USB serial to BLE |
 
 > **Note**: All characteristics are authenticated and encrypted for security.

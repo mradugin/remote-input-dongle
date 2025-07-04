@@ -12,9 +12,17 @@ static const size_t MaxKeysInReport = 6;
 
 #ifdef ARDUINO_USB_MODE
 #include "USB.h"
+#include "USBCDC.h"
 #include "USBHIDKeyboard.h"
 #include "USBHIDMouse.h"
 #else
+
+class USBCDC {
+public:
+    void begin(unsigned long baud) {}
+    void write(const uint8_t *buffer, size_t size) {}
+    void write(uint8_t c) {}
+};
 
 struct KeyReport {
     uint8_t modifiers;
@@ -48,6 +56,11 @@ public:
 #define MouseCharUuid           "9eeba577-04b8-4dc6-aeef-a9ac12eddb69"
 #define StatusCharUuid          "9eeba577-04b8-4dc6-aeef-a9ac12eddb6a"
 
+// Nordic UART Service UUIDs
+#define NusServiceUuid          "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
+#define NusRxCharUuid           "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
+#define NusTxCharUuid           "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"
+
 // Device Information Service UUIDs
 #define DisServiceUuid        "180A"  // Standard Device Information Service UUID
 #define ManufacturerNameUuid  "2A29"  // Manufacturer Name String
@@ -75,6 +88,8 @@ const LedMode LedPairingConfirmedMode = LedMode(CRGB::Green);
 const LedMode LedConnectedMode = LedMode(CRGB::Blue);
 const CRGB LedKeyboardEventColor = CRGB::Red;
 const CRGB LedMouseEventColor = CRGB::Green;
+const CRGB LedNusTxColor = CRGB::White;
+const CRGB LedNusRxColor = CRGB::Black;
 
 class LED {
 public:
@@ -344,6 +359,51 @@ public:
     }
 };
 
+// NUS RX Callback - receives data from BLE and sends to USB serial
+class NusRxCallbacks: public NimBLECharacteristicCallbacks {
+public:
+    NusRxCallbacks(USBCDC& usbSerial, LED& statusLed): usbSerial_(usbSerial), statusLed_(statusLed) {}
+private:
+    void onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) override {
+        std::vector<uint8_t> value = pCharacteristic->getValue();
+        if (!value.empty()) {
+            statusLed_.setVolatileColor(LedNusRxColor);
+            // Send received data to USB serial
+            usbSerial_.write(value.data(), value.size());
+            Serial.print("NUS RX: ");
+            Serial.print(value.size());
+            Serial.println(" bytes");
+        }
+    }
+private:
+    USBCDC& usbSerial_;
+    LED& statusLed_;
+};
+
+// NUS TX Callback - sends data from USB serial to BLE
+class NusTxCallbacks: public NimBLECharacteristicCallbacks {
+public:
+    NusTxCallbacks(USBCDC& usbSerial, LED& statusLed): 
+        usbSerial_(usbSerial), statusLed_(statusLed) {}
+
+    void onSubscribe(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo, uint16_t subValue) override {
+        if (subValue > 0) {
+            subscriptionCount_++;
+        } else {
+            subscriptionCount_--;
+        }
+        Serial.print("NUS TX subscription count: ");
+        Serial.println(subscriptionCount_);
+    }
+
+    bool isSubscribed() const { return subscriptionCount_ > 0; }
+    
+private:
+    USBCDC& usbSerial_;
+    LED& statusLed_;
+    int subscriptionCount_ {0};
+};
+
 String getDeviceSerialNumber() {
     uint64_t chipid = ESP.getEfuseMac(); // Get chip ID from eFuse
     auto serialNumber = String(chipid % 10000);
@@ -361,12 +421,34 @@ Bounce2::Button bootButton = Bounce2::Button();
 USBHIDKeyboard keyboard;
 USBHIDMouse mouse;
 
+USBCDC usbSerial;
+
 LED statusLed;
 
 PairingConfirmation pairingConfirmation(bootButton, statusLed, keyboard);
 
+// NUS callbacks
+NusRxCallbacks* nusRxCallbacks = nullptr;
+NusTxCallbacks* nusTxCallbacks = nullptr;
+
+NimBLECharacteristic* nusTxCharacteristic = nullptr;
+
+// Serial buffer for NUS TX
+const size_t SerialBufferSize = 512;
+uint8_t serialBuffer[SerialBufferSize];
+size_t serialBufferIndex = 0;
+
 void setup() {
     Serial.begin(115200);
+    
+#ifdef ARDUINO_USB_MODE
+    USB.productName("Remote Input Dongle");
+    USB.manufacturerName("radugin.com");
+    USB.begin();
+#endif
+    usbSerial.begin(115200);
+    keyboard.begin();
+    mouse.begin();
     
     // Setup boot button
     bootButton.attach(BootButtonPin, INPUT_PULLUP);
@@ -375,12 +457,6 @@ void setup() {
     
     statusLed.setup();
 
-#ifdef ARDUINO_USB_MODE
-    USB.begin();
-#endif
-    keyboard.begin();
-    mouse.begin();
-    
     String deviceName = String("Remote Input ") + getDeviceSerialNumber();
     
     // Initialize BLE
@@ -463,12 +539,35 @@ void setup() {
     // Start the Device Information Service
     disService->start();
 
+    // Create Nordic UART Service
+    auto nusService = server->createService(NusServiceUuid);
+    
+    // Create NUS RX Characteristic (write from BLE to USB serial)
+    auto nusRxCharacteristic = nusService->createCharacteristic(
+        NusRxCharUuid,
+        NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE_AUTHEN | NIMBLE_PROPERTY::WRITE_ENC
+    );
+    nusRxCallbacks = new NusRxCallbacks(usbSerial, statusLed);
+    nusRxCharacteristic->setCallbacks(nusRxCallbacks);
+    
+    // Create NUS TX Characteristic (notify from USB serial to BLE)
+    nusTxCharacteristic = nusService->createCharacteristic(
+        NusTxCharUuid,
+        NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ_AUTHEN | NIMBLE_PROPERTY::READ_ENC
+    );
+    nusTxCallbacks = new NusTxCallbacks(usbSerial, statusLed);
+    nusTxCharacteristic->setCallbacks(nusTxCallbacks);
+    
+    // Start the NUS service
+    nusService->start();
+
     statusLed.setMode(LedAdvertisingMode);
 
     // Start advertising
     auto advertising = server->getAdvertising();
     advertising->addServiceUUID(RemoteInputServiceUuid);
     advertising->addServiceUUID(DisServiceUuid);
+    advertising->addServiceUUID(NusServiceUuid);
     advertising->setName(deviceName.c_str());
     advertising->enableScanResponse(true);
     advertising->setPreferredParams(6, 8);
@@ -482,5 +581,26 @@ void loop() {
     bootButton.update();
     statusLed.loop();
     pairingConfirmation.loop();
+    
+    // Handle serial data for NUS TX
+    if (nusTxCallbacks && nusTxCallbacks->isSubscribed()) {
+        while (usbSerial.available() && serialBufferIndex < SerialBufferSize) {
+            statusLed.setVolatileColor(LedNusTxColor);
+            int c = usbSerial.read();
+            if (c != -1) {
+                serialBuffer[serialBufferIndex++] = (uint8_t)c;
+            }
+        }
+        
+        // Send buffered data if we have any
+        if (serialBufferIndex > 0) {
+            nusTxCharacteristic->notify(serialBuffer, serialBufferIndex);
+            Serial.print("NUS TX: ");
+            Serial.print(serialBufferIndex);
+            Serial.println(" bytes");
+            serialBufferIndex = 0;
+        }
+    }
+    
     delay(100);
 }
