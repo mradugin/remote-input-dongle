@@ -19,7 +19,7 @@ LED statusLed;
 
 USBHIDKeyboard keyboard;
 USBHIDMouse mouse;
-USBCDC usbSerial;
+USBCDCEx usbSerial;
 
 SecurityManager securityManager(bootButton, statusLed, keyboard);
 
@@ -36,6 +36,8 @@ void setup() {
     USB.begin();
 #endif
     usbSerial.begin(115200);
+    usbSerial.setTimeout(1);
+
     keyboard.begin();
     mouse.begin();
     
@@ -60,6 +62,7 @@ void setup() {
     deviceInfoService.setup(server);
 
     nusService.setup(server);
+    nusService.setBufferSize(NimBLEDevice::getMTU() - 3);
 
     statusLed.setMode(LedAdvertisingMode);
 
@@ -82,5 +85,5 @@ void loop() {
     securityManager.loop();
     nusService.loop();
     
-    delay(10);
+    yield();
 }

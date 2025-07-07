@@ -7,7 +7,7 @@ void NusRxCallbacks::onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnIn
     std::vector<uint8_t> value = pCharacteristic->getValue();
     if (!value.empty()) {
         statusLed_.setVolatileColor(LedNusRxColor);
-        usbSerial_.write(value.data(), value.size());
+        stream_.write(value.data(), value.size());
         Serial.print("NUS RX: ");
         Serial.print(value.size());
         Serial.println(" bytes");
@@ -24,10 +24,9 @@ void NusTxCallbacks::onSubscribe(NimBLECharacteristic* pCharacteristic, NimBLECo
     Serial.println(isSubscribed_ ? "subscribed" : "unsubscribed");
 }
 
-NusService::NusService(USBCDC& usbSerial, LED& statusLed) 
-    : usbSerial_(usbSerial), statusLed_(statusLed), 
-      nusRxCallbacks_(nullptr), nusTxCallbacks_(nullptr), nusTxCharacteristic_(nullptr),
-      serialBufferIndex_(0) {
+NusService::NusService(Stream& stream, LED& statusLed) 
+    : stream_(stream), statusLed_(statusLed), 
+      nusRxCallbacks_(nullptr), nusTxCallbacks_(nullptr), nusTxCharacteristic_(nullptr) {
 }
 
 NusService::~NusService() {
@@ -50,14 +49,14 @@ void NusService::setup(NimBLEServer* server) {
         NusRxCharUuid,
         NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE_AUTHEN | NIMBLE_PROPERTY::WRITE_ENC
     );
-    nusRxCallbacks_ = new NusRxCallbacks(usbSerial_, statusLed_);
+    nusRxCallbacks_ = new NusRxCallbacks(stream_, statusLed_);
     nusRxCharacteristic->setCallbacks(nusRxCallbacks_);
     
     nusTxCharacteristic_ = nusService->createCharacteristic(
         NusTxCharUuid,
         NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ_AUTHEN | NIMBLE_PROPERTY::READ_ENC
     );
-    nusTxCallbacks_ = new NusTxCallbacks(usbSerial_, statusLed_);
+    nusTxCallbacks_ = new NusTxCallbacks(stream_, statusLed_);
     nusTxCharacteristic_->setCallbacks(nusTxCallbacks_);
     
     nusService->start();
@@ -71,22 +70,19 @@ void NusService::loop() {
 
 void NusService::handleSerialData() {
     if (nusTxCallbacks_ && nusTxCallbacks_->isSubscribed()) {
-        while (usbSerial_.available() && serialBufferIndex_ < SerialBufferSize) {
-            statusLed_.setVolatileColor(LedNusTxColor);
-            int c = usbSerial_.read();
-            if (c != -1) {
-                serialBuffer_[serialBufferIndex_++] = (uint8_t)c;
-            }
-        }
-        
-        if (serialBufferIndex_ > 0) {
+        statusLed_.setVolatileColor(LedNusTxColor);
+        size_t count = stream_.readBytes(serialBuffer_, serialBufferSize_);
+        if (count > 0) {
             if (nusTxCharacteristic_) {
-                nusTxCharacteristic_->notify(serialBuffer_, serialBufferIndex_);
+                int tries = 0;
+                while (!nusTxCharacteristic_->notify(serialBuffer_, count) && tries < 10) {
+                    delay(1);
+                    tries++;
+                }
                 Serial.print("NUS TX: ");
-                Serial.print(serialBufferIndex_);
+                Serial.print(count);
                 Serial.println(" bytes");
             }
-            serialBufferIndex_ = 0;
-        }
+       }
     }
 } 

@@ -9,15 +9,50 @@ static const size_t MaxKeysInReport = 6;
 #include "USBCDC.h"
 #include "USBHIDKeyboard.h"
 #include "USBHIDMouse.h"
+
+class USBCDCEx : public USBCDC {
+public:
+    USBCDCEx(uint8_t itf=0) : USBCDC(itf) {}
+
+    // keep in sync with MAX_USB_CDC_DEVICES in USBCDC.cpp
+    static constexpr size_t MAX_USB_CDC_DEVICES = 2;
+    
+    size_t readBytes(uint8_t *buffer, size_t size) override
+    {
+        if(itf >= MAX_USB_CDC_DEVICES || rx_queue == NULL){
+            return -1;
+        }
+        uint8_t c = 0;
+        size_t count = 0;
+        while(count < size && xQueueReceive(rx_queue, &c, _timeout * portTICK_PERIOD_MS)){
+            buffer[count++] = c;
+        }
+        return count;
+    }
+    
+};
+
 #else
 
-class USBCDC {
+class USBCDCEx {
 public:
     void begin(unsigned long baud) {}
     void write(const uint8_t *buffer, size_t size) {}
     void write(uint8_t c) {}
     int available() { return 0; }
     int read() { return -1; }
+};
+
+class USBCDCEx : public USBCDC {
+public:
+    USBCDCEx() : USBCDC() {}
+    
+    // Extended methods can be added here
+    void setBufferSize(size_t size) { bufferSize_ = size; }
+    size_t getBufferSize() const { return bufferSize_; }
+    
+private:
+    size_t bufferSize_ = 256;
 };
 
 struct KeyReport {
