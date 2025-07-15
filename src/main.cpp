@@ -25,18 +25,20 @@ SecurityManager securityManager(bootButton, statusLed, keyboard);
 
 RemoteInputService remoteInputService(keyboard, mouse, statusLed);
 DeviceInfoService deviceInfoService;
-NusService nusService(usbSerial, statusLed);
+
+StreamSelector streamSelector(usbSerial, Serial);
+NusService nusService(streamSelector, statusLed);
 
 void setup() {
-    Serial.begin(115200);
+    //Serial.begin(115200);
     
 #ifdef ARDUINO_USB_MODE
     USB.productName("Remote Input Dongle");
     USB.manufacturerName("radugin.com");
     USB.begin();
 #endif
-    usbSerial.begin(115200);
-    usbSerial.setTimeout(1);
+    
+    streamSelector.setup();
 
     keyboard.begin();
     mouse.begin();
@@ -51,7 +53,7 @@ void setup() {
     
     NimBLEDevice::init(deviceName.c_str());
     NimBLEDevice::setPower(ESP_PWR_LVL_N0);
-    NimBLEDevice::setMTU(256);
+    NimBLEDevice::setMTU(32);
    
     auto server = NimBLEDevice::createServer();
     securityManager.setup(server);
@@ -69,7 +71,7 @@ void setup() {
     auto advertising = server->getAdvertising();
     DeviceInfoService::advertise(advertising);
     RemoteInputService::advertise(advertising);
-    NusService::advertise(advertising);
+    nusService.advertise(advertising);
     advertising->setName(deviceName.c_str());
     advertising->enableScanResponse(true);
     advertising->setPreferredParams(6, 8);
@@ -84,6 +86,6 @@ void loop() {
     statusLed.loop();
     securityManager.loop();
     nusService.loop();
-    
+
     yield();
 }

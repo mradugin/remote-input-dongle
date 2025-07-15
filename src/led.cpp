@@ -1,5 +1,7 @@
 #include "Led.h"
 
+const unsigned long ONE_TIME_BLINK_INTERVAL = 200;
+
 void LED::setup() {
     std::lock_guard<std::mutex> lock(mutex_);
     const uint8_t LED_PIN = 21;
@@ -11,9 +13,10 @@ void LED::setup() {
     FastLED.show();
 }
 
-void LED::setVolatileColor(CRGB color) {
+void LED::blinkOnce(CRGB color) {
     std::lock_guard<std::mutex> lock(mutex_);
     led_ = color;
+    oneTimeBlinkStart_ = millis();
     FastLED.show();
 }
 
@@ -28,6 +31,14 @@ void LED::setMode(LedMode mode) {
 
 void LED::loop() {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (oneTimeBlinkStart_ != 0) {
+        if (oneTimeBlinkStart_ + ONE_TIME_BLINK_INTERVAL > millis()) {
+            return;
+        }
+        else {
+            oneTimeBlinkStart_ = 0;
+        }
+    }
     if (ledMode_.blinkInterval_ > 0) {
         if (lastBlinkTime_ + ledMode_.blinkInterval_ < millis()) {
             ledState_ = !ledState_;

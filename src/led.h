@@ -18,12 +18,13 @@ public:
 class LED {
 public:
     void setup();
-    void setVolatileColor(CRGB color);
+    void blinkOnce(CRGB color);
     void setMode(LedMode mode);
     void loop();
 
 private:
     CRGB led_;
+    unsigned long oneTimeBlinkStart_ {0};
     LedMode ledMode_{CRGB::Black};
     bool ledState_ {false};
     unsigned long lastBlinkTime_ {0};

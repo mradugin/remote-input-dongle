@@ -7,7 +7,7 @@ void KeyboardCallbacks::onWrite(NimBLECharacteristic *pCharacteristic, NimBLECon
     std::vector<uint8_t> value = pCharacteristic->getValue();
 
     if (value.size() >= 2 && value.size() <= 1 + MaxKeysInReport) {
-        statusLed_.setVolatileColor(LedKeyboardEventColor);
+        statusLed_.blinkOnce(LedKeyboardEventColor);
         // Format: modifiers, key1 [, key2, key3, key4, key5, key6]
         KeyReport report;
         memset(&report, 0, sizeof(report));
@@ -34,7 +34,7 @@ void MouseCallbacks::onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnIn
     std::vector<uint8_t> value = pCharacteristic->getValue();
 
     if (value.size() >= 3 && value.size() <= 5) {
-        statusLed_.setVolatileColor(LedMouseEventColor);
+        statusLed_.blinkOnce(LedMouseEventColor);
         // Format: buttons, x, y, wheel, pan
         uint8_t buttons = value[0];
         int8_t x = value[1];

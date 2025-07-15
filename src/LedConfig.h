@@ -10,6 +10,6 @@ const LedMode LedConnectedMode          {CRGB::Blue};
 const CRGB LedKeyboardEventColor        {CRGB::Red};
 const CRGB LedMouseEventColor           {CRGB::Green};
 const CRGB LedNusTxColor                {CRGB::White};
-const CRGB LedNusRxColor                {CRGB::Black};
+const CRGB LedNusRxColor                {CRGB::Purple};
 
  
