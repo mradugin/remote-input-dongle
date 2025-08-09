@@ -1,6 +1,6 @@
 #include "Led.h"
 
-const unsigned long ONE_TIME_BLINK_INTERVAL = 200;
+const unsigned long ONE_TIME_BLINK_INTERVAL = 50;
 
 void LED::setup() {
     std::lock_guard<std::mutex> lock(mutex_);
