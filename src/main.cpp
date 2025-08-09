@@ -30,7 +30,7 @@ StreamSelector streamSelector(usbSerial, Serial);
 NusService nusService(streamSelector, statusLed);
 
 void setup() {
-    //Serial.begin(115200);
+    Serial.begin(115200);
     
 #ifdef ARDUINO_USB_MODE
     USB.productName("Remote Input Dongle");
@@ -53,7 +53,7 @@ void setup() {
     
     NimBLEDevice::init(deviceName.c_str());
     NimBLEDevice::setPower(ESP_PWR_LVL_N0);
-    NimBLEDevice::setMTU(32);
+    NimBLEDevice::setMTU(527);
    
     auto server = NimBLEDevice::createServer();
     securityManager.setup(server);
