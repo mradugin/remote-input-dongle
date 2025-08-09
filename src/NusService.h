@@ -44,7 +44,7 @@ public:
 private:
     USBCDC& usbSerial_;
     HardwareSerial& hardwareSerial_;
-    ActiveStream activeStream_ {ActiveStream::Hardware};
+    ActiveStream activeStream_ {ActiveStream::USB};
     int baudrate_   {115200};
     int dataBits_   {8};
     int parity_     {0};

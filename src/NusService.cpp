@@ -135,7 +135,7 @@ void StreamSelector::setActive(ActiveStream activeStream, bool force) {
         activeStream_ = activeStream;
         if (activeStream_ == ActiveStream::USB) {
             //hardwareSerial_.end();
-            usbSerial_.setTimeout(1);
+            usbSerial_.setTimeout(0);
             usbSerial_.begin();
         } else {
             //usbSerial_.end();
@@ -149,25 +149,30 @@ Stream* StreamSelector::getStream() { return (activeStream_ == ActiveStream::USB
 
 class NusRxCallbacks: public NimBLECharacteristicCallbacks {
     public:
-        NusRxCallbacks(RingBuffer& rxBuffer, LED& statusLed): rxBuffer_(rxBuffer), statusLed_(statusLed) {}
+        NusRxCallbacks(RingBuffer& rxBuffer, LED& statusLed, StreamSelector& streamSelector): rxBuffer_(rxBuffer), statusLed_(statusLed), streamSelector_(streamSelector) {}
     private:
         void onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) override {
             auto&& value = pCharacteristic->getValue();
             if (value.length() > 0) {
                 statusLed_.blinkOnce(LedNusRxColor);
+#if defined(USE_RX_BUFFER)
                 size_t written = rxBuffer_.write(value.data(), value.length());
                 if (written < value.length()) {
                     Serial.print("NUS RX buffer overflow, dropped ");
                     Serial.print(value.length() - written);
                     Serial.println(" bytes");
                 }
-                Serial.print("NUS RX: ");
-                Serial.print(written);
-                Serial.println(" bytes buffered");
+#else
+                streamSelector_.getStream()->write(value.data(), value.length());
+#endif
+                //Serial.print("NUS RX: ");
+                //Serial.print(written);
+                //Serial.println(" bytes buffered");
             }
         }
     private:
         RingBuffer& rxBuffer_;
+        StreamSelector& streamSelector_;
         LED& statusLed_;
     };
     
@@ -290,7 +295,7 @@ void NusService::setup(NimBLEServer* server) {
         NusRxCharUuid,
         NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE_AUTHEN | NIMBLE_PROPERTY::WRITE_ENC
     );
-    nusRxCallbacks_ = new NusRxCallbacks(rxBuffer_, statusLed_);
+    nusRxCallbacks_ = new NusRxCallbacks(rxBuffer_, statusLed_, streamSelector_);
     nusRxCharacteristic->setCallbacks(nusRxCallbacks_);
     
     nusTxCharacteristic_ = service_->createCharacteristic(
@@ -334,9 +339,9 @@ void NusService::handleSerialData() {
         size_t count = rxBuffer_.read(serialBuffer_, serialBufferSize_);
         if (count > 0) {
             streamSelector_.getStream()->write(serialBuffer_, count);
-            Serial.print("NUS RX to serial: ");
-            Serial.print(count);
-            Serial.println(" bytes");
+            //Serial.print("NUS RX to serial: ");
+            //Serial.print(count);
+            //Serial.println(" bytes");
         }
     }
     
@@ -351,9 +356,9 @@ void NusService::handleSerialData() {
                     delay(1);
                     tries++;
                 }
-                Serial.print("NUS TX: ");
-                Serial.print(count);
-                Serial.println(" bytes");
+                //Serial.print("NUS TX: ");
+                //Serial.print(count);
+                //Serial.println(" bytes");
             }
        }
     }
