@@ -33,11 +33,6 @@ public:
     void setActive(ActiveStream activeStream, bool force = false);
     ActiveStream getActive() const { return activeStream_; }
 
-    void setNusTxCharacteristic(NimBLECharacteristic* nusTxCharacteristic) { nusTxCharacteristic_ = nusTxCharacteristic; }
-    void setSerialBufferSize(size_t size) { 
-        serialBufferSize_ = size; 
-    }
-
     void setParams(int baudrate, int dataBits, int parity, int stopBits);
 
     int getBaudrate() const { return baudrate_; }
@@ -57,9 +52,7 @@ private:
 
     USBCDC& usbSerial_;
     HardwareSerial& hardwareSerial_;
-    NimBLECharacteristic* nusTxCharacteristic_ {nullptr};
     std::atomic<ActiveStream> activeStream_ {ActiveStream::USB};
-    size_t serialBufferSize_ {512};
     int baudrate_   {115200};
     int dataBits_   {8};
     int parity_     {0};
@@ -84,9 +77,8 @@ public:
 
     void advertise(NimBLEAdvertising* advertising);
 
-    void setBufferSize(size_t size) { 
-        streamSelector_.setSerialBufferSize(size);
-        serialBufferSize_ = min(size, MaxSerialBufferSize); 
+    void setMTUBufferSize(size_t size) { 
+        mtuBufferSize_ = min(size, MaxMTUSize); 
     }
 
     void loop();
@@ -108,12 +100,9 @@ private:
     NusExtParamsCallbacks* paramsCallbacks_ {nullptr};
     NimBLECharacteristic* paramsCharacteristic_ {nullptr};
 
-    static constexpr size_t MaxSerialBufferSize {512};
-    static constexpr size_t RingBufferSize {1024};
-    uint8_t serialBuffer_[MaxSerialBufferSize];
-    size_t serialBufferSize_ {MaxSerialBufferSize};
-    
-    RingBuffer txBuffer_;
+    static constexpr size_t MaxMTUSize {512};
+    uint8_t mtuBuffer_[MaxMTUSize];
+    size_t mtuBufferSize_ {MaxMTUSize};
 
     void handleSerialData();
 };

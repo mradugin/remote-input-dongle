@@ -157,15 +157,17 @@ void StreamSelector::hardwareSerialReceiveCallback() {
     if (activeStream_ != ActiveStream::Hardware) {
         return;
     }
-    if (!nusTxCharacteristic_) {
-        Serial.println("NUS Hardware TX characteristic not set");
-        return;
-    }
-    auto bufSize = std::min((size_t)hardwareSerial_.available(), serialBufferSize_);
+
+    auto bufSize = hardwareSerial_.available();
     uint8_t buf[bufSize];
     size_t count = hardwareSerial_.readBytes(buf, bufSize);
     if (count > 0) {
-        nusTxCharacteristic_->notify(buf, count);
+        auto written = txBuffer_.write(buf, count);
+        if (written < count) {
+            Serial.print("NUS Hardware Serial TX buffer overflow, dropped ");
+            Serial.print(count - written);
+            Serial.println(" bytes");
+        }
     }
 }
 
@@ -180,7 +182,7 @@ void StreamSelector::usbEventCallback(void *arg, esp_event_base_t event_base, in
             // Serial.print("NUS USB RX: ");
             // Serial.print(data->rx.len);
             // Serial.println(" bytes");
-            auto bufSize = std::min(data->rx.len, streamSelector->serialBufferSize_);
+            auto bufSize = data->rx.len;
             uint8_t buf[bufSize];
             size_t count = streamSelector->getStream()->readBytes(buf, bufSize);
             if (count > 0) {
@@ -190,11 +192,6 @@ void StreamSelector::usbEventCallback(void *arg, esp_event_base_t event_base, in
                     Serial.print(count - written);
                     Serial.println(" bytes");
                 }
-                // if (streamSelector->nusTxCharacteristic_) {
-                //     if (!streamSelector->nusTxCharacteristic_->notify(buf, count)) {
-                //         Serial.println("NUS USB TX notification failed");
-                //     }
-                // }
             }
         }
         else if (event_id == ARDUINO_USB_CDC_RX_OVERFLOW_EVENT) {
@@ -317,7 +314,7 @@ private:
 };
 
 NusService::NusService(StreamSelector& streamSelector, LED& statusLed) 
-    : streamSelector_(streamSelector), statusLed_(statusLed), txBuffer_(RingBufferSize) {
+    : streamSelector_(streamSelector), statusLed_(statusLed) {
 }
 
 NusService::~NusService() {
@@ -369,8 +366,6 @@ void NusService::setup(NimBLEServer* server) {
     paramsCallbacks_ = new NusExtParamsCallbacks(streamSelector_);
     paramsCharacteristic_->setCallbacks(paramsCallbacks_);
 
-    streamSelector_.setNusTxCharacteristic(nusTxCharacteristic_);
-    
     service_->start();
     extService_->start();
 
@@ -383,10 +378,10 @@ void NusService::loop() {
 
 void NusService::handleSerialData() {
     if (!streamSelector_.getTxBuffer().isEmpty()) {
-        size_t count = streamSelector_.getTxBuffer().read(serialBuffer_, serialBufferSize_);
+        size_t count = streamSelector_.getTxBuffer().read(mtuBuffer_, mtuBufferSize_);
         if (count > 0) {
             int tries = 0;
-            while (!nusTxCharacteristic_->notify(serialBuffer_, count) && tries < 10) {
+            while (!nusTxCharacteristic_->notify(mtuBuffer_, count) && tries < 10) {
                 delay(1);
                 tries++;
             }

@@ -64,7 +64,7 @@ void setup() {
     deviceInfoService.setup(server);
 
     nusService.setup(server);
-    nusService.setBufferSize(NimBLEDevice::getMTU() - 3);
+    nusService.setMTUBufferSize(NimBLEDevice::getMTU() - 3);
 
     statusLed.setMode(LedAdvertisingMode);
 
