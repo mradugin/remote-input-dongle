@@ -1,5 +1,5 @@
 #pragma once
-
+#include <atomic>
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <NimBLEServer.h>
@@ -20,9 +20,9 @@ class NusExtStreamCallbacks;
 
 class StreamSelector {
 public:
-    enum ActiveStream {
-        USB,
-        Hardware
+    enum class ActiveStream: uint8_t {
+        USB = 0,
+        Hardware = 1
     };
 
     StreamSelector(USBCDC& usbSerial, HardwareSerial& hardwareSerial);
@@ -33,6 +33,11 @@ public:
     void setActive(ActiveStream activeStream, bool force = false);
     ActiveStream getActive() const { return activeStream_; }
 
+    void setNusTxCharacteristic(NimBLECharacteristic* nusTxCharacteristic) { nusTxCharacteristic_ = nusTxCharacteristic; }
+    void setSerialBufferSize(size_t size) { 
+        serialBufferSize_ = size; 
+    }
+
     void setParams(int baudrate, int dataBits, int parity, int stopBits);
 
     int getBaudrate() const { return baudrate_; }
@@ -41,10 +46,20 @@ public:
     int getStopBits() const { return stopBits_; }
 
     Stream* getStream();
+
+    static void usbEventCallback(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data);
+    void hardwareSerialReceiveCallback();
+
+    RingBuffer& getTxBuffer() { return txBuffer_; }
 private:
+    static constexpr size_t RingBufferSize {2048};
+    RingBuffer txBuffer_{RingBufferSize};
+
     USBCDC& usbSerial_;
     HardwareSerial& hardwareSerial_;
-    ActiveStream activeStream_ {ActiveStream::USB};
+    NimBLECharacteristic* nusTxCharacteristic_ {nullptr};
+    std::atomic<ActiveStream> activeStream_ {ActiveStream::USB};
+    size_t serialBufferSize_ {512};
     int baudrate_   {115200};
     int dataBits_   {8};
     int parity_     {0};
@@ -72,11 +87,14 @@ public:
 
     void advertise(NimBLEAdvertising* advertising);
 
-    void setBufferSize(size_t size) { serialBufferSize_ = min(size, MaxSerialBufferSize); }
+    void setBufferSize(size_t size) { 
+        streamSelector_.setSerialBufferSize(size);
+        serialBufferSize_ = min(size, MaxSerialBufferSize); 
+    }
 
     void loop();
 private:
-    StreamSelector streamSelector_;
+    StreamSelector& streamSelector_;
     
     LED& statusLed_;
 
@@ -99,6 +117,7 @@ private:
     size_t serialBufferSize_ {MaxSerialBufferSize};
     
     RingBuffer rxBuffer_;
-    
+    RingBuffer txBuffer_;
+
     void handleSerialData();
 };
