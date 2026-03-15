@@ -7,9 +7,6 @@
 #include <USBCDC.h>
 #include <HardwareSerial.h>
 
-#define USE_RX_BUFFER 1
-#define USE_SERIAL_RX_CALLBACKS 1
-
 extern esp_err_t arduino_usb_event_handler_register_with(esp_event_base_t event_base, int32_t event_id, esp_event_handler_t event_handler, void *event_handler_arg);
 
 enum Parity {
@@ -144,16 +141,12 @@ void StreamSelector::setActive(ActiveStream activeStream, bool force) {
             //hardwareSerial_.end();
             usbSerial_.setTimeout(0);
             usbSerial_.begin();
-#if defined(USE_SERIAL_RX_CALLBACKS)
             arduino_usb_event_handler_register_with(ARDUINO_USB_CDC_EVENTS, ARDUINO_USB_CDC_ANY_EVENT, &StreamSelector::usbEventCallback, this);
-#endif
         } else {
             //usbSerial_.end();
             hardwareSerial_.begin(baudrate_, convertToSerialConfig(dataBits_, parity_, stopBits_));
             hardwareSerial_.setTimeout(1);
-#if defined(USE_SERIAL_RX_CALLBACKS)
             hardwareSerial_.onReceive(std::bind(&StreamSelector::hardwareSerialReceiveCallback, this));
-#endif
         }
     }
 }
@@ -214,29 +207,19 @@ void StreamSelector::usbEventCallback(void *arg, esp_event_base_t event_base, in
 
 class NusRxCallbacks: public NimBLECharacteristicCallbacks {
     public:
-        NusRxCallbacks(RingBuffer& rxBuffer, LED& statusLed, StreamSelector& streamSelector): rxBuffer_(rxBuffer), statusLed_(statusLed), streamSelector_(streamSelector) {}
+        NusRxCallbacks(LED& statusLed, StreamSelector& streamSelector): statusLed_(statusLed), streamSelector_(streamSelector) {}
     private:
         void onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) override {
             auto&& value = pCharacteristic->getValue();
             if (value.length() > 0) {
                 statusLed_.blinkOnce(LedNusRxColor);
-#if defined(USE_RX_BUFFER)
-                size_t written = rxBuffer_.write(value.data(), value.length());
-                if (written < value.length()) {
-                    Serial.print("NUS RX buffer overflow, dropped ");
-                    Serial.print(value.length() - written);
-                    Serial.println(" bytes");
-                }
-#else
                 streamSelector_.getStream()->write(value.data(), value.length());
-#endif
                 //Serial.print("NUS RX: ");
                 //Serial.print(written);
                 //Serial.println(" bytes buffered");
             }
         }
     private:
-        RingBuffer& rxBuffer_;
         StreamSelector& streamSelector_;
         LED& statusLed_;
     };
@@ -334,7 +317,7 @@ private:
 };
 
 NusService::NusService(StreamSelector& streamSelector, LED& statusLed) 
-    : streamSelector_(streamSelector), statusLed_(statusLed), rxBuffer_(RingBufferSize), txBuffer_(RingBufferSize) {
+    : streamSelector_(streamSelector), statusLed_(statusLed), txBuffer_(RingBufferSize) {
 }
 
 NusService::~NusService() {
@@ -358,7 +341,7 @@ void NusService::setup(NimBLEServer* server) {
         NusRxCharUuid,
         NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE_AUTHEN | NIMBLE_PROPERTY::WRITE_ENC
     );
-    nusRxCallbacks_ = new NusRxCallbacks(rxBuffer_, statusLed_, streamSelector_);
+    nusRxCallbacks_ = new NusRxCallbacks(statusLed_, streamSelector_);
     nusRxCharacteristic->setCallbacks(nusRxCallbacks_);
     
     nusTxCharacteristic_ = service_->createCharacteristic(
@@ -399,17 +382,6 @@ void NusService::loop() {
 }
 
 void NusService::handleSerialData() {
-    // // Handle RX data from ring buffer to serial
-    // if (!rxBuffer_.isEmpty()) {
-    //     size_t count = rxBuffer_.read(serialBuffer_, serialBufferSize_);
-    //     if (count > 0) {
-    //         streamSelector_.getStream()->write(serialBuffer_, count);
-    //         //Serial.print("NUS RX to serial: ");
-    //         //Serial.print(count);
-    //         //Serial.println(" bytes");
-    //     }
-    // }
-
     if (!streamSelector_.getTxBuffer().isEmpty()) {
         size_t count = streamSelector_.getTxBuffer().read(serialBuffer_, serialBufferSize_);
         if (count > 0) {
@@ -425,23 +397,4 @@ void NusService::handleSerialData() {
     }
     
     // try: https://github.com/Tirus42/Arduino-BLE-Remote/blob/63fa750f3a107f4e9e1632da58717147d136a5e7/arduino-library/src/AsyncBLECharacteristicWriter.cpp
-#if !defined(USE_SERIAL_RX_CALLBACKS)
-    // Handle TX data from serial to BLE
-    if (nusTxCallbacks_ && nusTxCallbacks_->isSubscribed()) {
-        size_t count = streamSelector_.getStream()->readBytes(serialBuffer_, serialBufferSize_);
-        if (count > 0) {
-            statusLed_.blinkOnce(LedNusTxColor);
-            if (nusTxCharacteristic_) {
-                int tries = 0;
-                while (!nusTxCharacteristic_->notify(serialBuffer_, count) && tries < 10) {
-                    delay(1);
-                    tries++;
-                }
-                Serial.print("NUS TX: ");
-                Serial.print(count);
-                Serial.println(" bytes");
-            }
-       }
-    }
-#endif
 }

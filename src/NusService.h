@@ -80,9 +80,6 @@ public:
     NusService(StreamSelector& streamSelector, LED& statusLed);
     ~NusService();
     
-    // Get access to ring buffer for callbacks
-    RingBuffer& getRxBuffer() { return rxBuffer_; }
-    
     void setup(NimBLEServer* server);
 
     void advertise(NimBLEAdvertising* advertising);
@@ -116,7 +113,6 @@ private:
     uint8_t serialBuffer_[MaxSerialBufferSize];
     size_t serialBufferSize_ {MaxSerialBufferSize};
     
-    RingBuffer rxBuffer_;
     RingBuffer txBuffer_;
 
     void handleSerialData();
