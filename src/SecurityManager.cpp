@@ -1,4 +1,5 @@
 #include "SecurityManager.h"
+#include "Log.h"
 
 SecurityManager::SecurityManager(Bounce2::Button& confirmButton, LED& statusLed, USBHIDKeyboard& keyboard)
     : confirmButton_(confirmButton), statusLed_(statusLed), keyboard_(keyboard),
@@ -31,49 +32,86 @@ SecurityManager::PairingConfirmation::PairingConfirmation(Bounce2::Button& confi
     : confirmButton_(confirmButton), statusLed_(statusLed), keyboard_(keyboard) {
 }
 
-bool SecurityManager::PairingConfirmation::waitForConfirmation(uint32_t pin) {
-    std::unique_lock<std::mutex> lock(mutex_);
+void SecurityManager::PairingConfirmation::request(const NimBLEConnInfo& connInfo, uint32_t pin) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (isPairingRequested_ && connInfo_) {
+        // A previous request is still pending (e.g. another peer): reject it first
+        NimBLEDevice::injectConfirmPasskey(*connInfo_, false);
+    }
+    connInfo_ = connInfo;
+    pin_ = pin;
     pairingRequestTime_ = millis();
     isPairingRequested_ = true;
-    pin_ = pin;
+    isPinWritten_ = false;
+    isCancelled_ = false;
     statusLed_.setMode(LedPairingMode);
-    cv_.wait(lock, [this] { return !isPairingRequested_; });
-    bool result = isPairingConfirmed_;
-    isPairingConfirmed_ = false;
-    return result;
+}
+
+void SecurityManager::PairingConfirmation::cancel(uint16_t connHandle) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (isPairingRequested_ && connInfo_ && connInfo_->getConnHandle() == connHandle) {
+        isCancelled_ = true;
+    }
 }
 
 void SecurityManager::PairingConfirmation::loop() {
-    if (std::unique_lock<std::mutex> lock(mutex_); isPairingRequested_) {
-        if (pin_ != 0) {
-            writePin();
-            pin_ = 0;
+    uint32_t pinToWrite = 0;
+    bool timedOut = false;
+    bool cancelled = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!isPairingRequested_) {
+            return;
         }
-        if (millis() - pairingRequestTime_ > PAIRING_REQUEST_TIMEOUT) {
-            lock.unlock();
-            Serial.println("Pairing request timeout");
-            complete(false);
+        if (!isPinWritten_) {
+            pinToWrite = pin_;
+            isPinWritten_ = true;
         }
-        else {
-            lock.unlock();
-            if (confirmButton_.pressed()) {
-                complete(true);
-            }
-        }
+        cancelled = isCancelled_;
+        timedOut = millis() - pairingRequestTime_ > PAIRING_REQUEST_TIMEOUT;
+    }
+
+    // Keyboard output happens outside the lock so the NimBLE host task is never blocked by it
+    if (pinToWrite != 0 && !cancelled) {
+        writePin(pinToWrite);
+    }
+
+    if (cancelled) {
+        Log::out().println("Pairing cancelled, peer disconnected");
+        complete(false);
+    } else if (timedOut) {
+        Log::out().println("Pairing request timeout");
+        complete(false);
+    } else if (confirmButton_.pressed()) {
+        complete(true);
     }
 }
 
 void SecurityManager::PairingConfirmation::complete(bool confirmed) {
     erasePin();
-    isPairingConfirmed_ = confirmed;
-    isPairingRequested_ = false;
-    cv_.notify_all();
-    Serial.println(confirmed ? "Pairing confirmed" : "Pairing rejected");
+
+    std::optional<NimBLEConnInfo> connInfo;
+    bool cancelled;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!isPairingRequested_) {
+            return;
+        }
+        connInfo = connInfo_;
+        connInfo_.reset();
+        cancelled = isCancelled_;
+        isPairingRequested_ = false;
+    }
+
+    if (!cancelled && connInfo) {
+        NimBLEDevice::injectConfirmPasskey(*connInfo, confirmed);
+    }
+    Log::out().println(confirmed ? "Pairing confirmed" : "Pairing rejected");
     statusLed_.setMode(confirmed ? LedPairingConfirmedMode : LedPairingRejectedMode);
 }
 
-void SecurityManager::PairingConfirmation::writePin() {
-    String pin_str = String("Pairing PIN: ") + String(pin_);
+void SecurityManager::PairingConfirmation::writePin(uint32_t pin) {
+    String pin_str = String("Pairing PIN: ") + String(pin);
     pinStringLength_ = pin_str.length();
     keyboard_.releaseAll();
     keyboard_.write((uint8_t*)pin_str.c_str(), pinStringLength_);
@@ -92,7 +130,7 @@ SecurityManager::ServerCallbacks::ServerCallbacks(LED& statusLed, PairingConfirm
 }
 
 void SecurityManager::ServerCallbacks::onConnect(NimBLEServer* server, NimBLEConnInfo& connInfo) {
-    Serial.println("Device connected");
+    Log::out().println("Device connected");
 
     // Update connection parameters for better performance
     server->updateConnParams(connInfo.getConnHandle(), 6, 7, 0, 500);
@@ -101,31 +139,31 @@ void SecurityManager::ServerCallbacks::onConnect(NimBLEServer* server, NimBLECon
 }
 
 void SecurityManager::ServerCallbacks::onDisconnect(NimBLEServer* server, NimBLEConnInfo& connInfo, int reason) {
-    Serial.println("Device disconnected");
+    Log::out().println("Device disconnected");
+
+    pairingConfirmation_.cancel(connInfo.getConnHandle());
 
     statusLed_.setMode(LedAdvertisingMode);
     server->getAdvertising()->start();
 }
 
 void SecurityManager::ServerCallbacks::onConfirmPassKey(NimBLEConnInfo& connInfo, uint32_t pin) {
-    Serial.println("Confirm passkey");
-    bool result = pairingConfirmation_.waitForConfirmation(pin);
-    Serial.print("Confirm passkey result: ");
-    Serial.println(result);
-    NimBLEDevice::injectConfirmPasskey(connInfo, result);
+    Log::out().println("Confirm passkey");
+    // Answered later from loop() via injectConfirmPasskey(); never block the NimBLE host task here
+    pairingConfirmation_.request(connInfo, pin);
 }
 
 void SecurityManager::ServerCallbacks::onAuthenticationComplete(NimBLEConnInfo& connInfo) {
-    Serial.println("Authentication complete");
-    Serial.print("Bonded: ");
-    Serial.println(connInfo.isBonded());
-    Serial.print("Authenticated: ");
-    Serial.println(connInfo.isAuthenticated());
-    Serial.print("Encrypted: ");
-    Serial.println(connInfo.isEncrypted());
+    Log::out().println("Authentication complete");
+    Log::out().print("Bonded: ");
+    Log::out().println(connInfo.isBonded());
+    Log::out().print("Authenticated: ");
+    Log::out().println(connInfo.isAuthenticated());
+    Log::out().print("Encrypted: ");
+    Log::out().println(connInfo.isEncrypted());
 
     if (!connInfo.isBonded() || !connInfo.isAuthenticated() || !connInfo.isEncrypted()) {
-        Serial.println("Authentication failed");
+        Log::out().println("Authentication failed");
         server_->disconnect(connInfo);
     } else {
         statusLed_.setMode(LedConnectedMode);

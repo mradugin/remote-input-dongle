@@ -4,6 +4,7 @@
 #include "LedConfig.h"
 #include "RingBuffer.h"
 #include "StringSplitIterator.h"
+#include "Log.h"
 #include <USBCDC.h>
 #include <HardwareSerial.h>
 
@@ -24,7 +25,8 @@ static constexpr const char* parityToString(int parity) {
     return "N";
 }
 
-static constexpr int parityFromString(const char* parity) {
+// Returns -1 for an unknown parity string.
+static int parityFromString(const char* parity) {
     if (strcmp(parity, "N") == 0) {
         return ParityNone;
     } else if (strcmp(parity, "O") == 0) {
@@ -32,7 +34,7 @@ static constexpr int parityFromString(const char* parity) {
     } else if (strcmp(parity, "E") == 0) {
         return ParityEven;
     }
-    return ParityNone;
+    return -1;
 }
 
 static constexpr uint32_t convertToSerialConfig(int dataBits, int parity, int stopBits) {
@@ -94,6 +96,7 @@ static_assert(convertToSerialConfig(6, ParityEven, 2) == SERIAL_6E2, "6E2 mismat
 static_assert(convertToSerialConfig(7, ParityEven, 2) == SERIAL_7E2, "7E2 mismatch");
 static_assert(convertToSerialConfig(8, ParityEven, 2) == SERIAL_8E2, "8E2 mismatch");
 
+
 static constexpr const char* activeStreamToString(StreamSelector::ActiveStream activeStream) {
     switch (activeStream) {
         case StreamSelector::ActiveStream::USB: return "USB";
@@ -102,169 +105,300 @@ static constexpr const char* activeStreamToString(StreamSelector::ActiveStream a
     return "USB";
 }
 
-static constexpr StreamSelector::ActiveStream activeStreamFromString(const char* activeStream) {
-    if (strcmp(activeStream, "USB") == 0) {
-        return StreamSelector::ActiveStream::USB;
-    } else if (strcmp(activeStream, "Hardware") == 0) {
-        return StreamSelector::ActiveStream::Hardware;
+static bool activeStreamFromString(const char* value, StreamSelector::ActiveStream& activeStream) {
+    if (strcmp(value, "USB") == 0) {
+        activeStream = StreamSelector::ActiveStream::USB;
+        return true;
+    } else if (strcmp(value, "Hardware") == 0) {
+        activeStream = StreamSelector::ActiveStream::Hardware;
+        return true;
     }
-    return StreamSelector::ActiveStream::USB;
+    return false;
 }
 
-StreamSelector::StreamSelector(USBCDC& usbSerial, HardwareSerial& hardwareSerial): 
+bool SerialParams::isValid() const {
+    return baudrate > 0 && baudrate <= 5000000 &&
+        dataBits >= 5 && dataBits <= 8 &&
+        (parity == ParityNone || parity == ParityOdd || parity == ParityEven) &&
+        (stopBits == 1 || stopBits == 2);
+}
+
+// Waits (yielding) until done() returns true or timeoutMs passes.
+template<typename Done>
+static bool waitFor(Done done, uint32_t timeoutMs) {
+    const uint32_t start = millis();
+    while (!done()) {
+        if (millis() - start >= timeoutMs) {
+            return false;
+        }
+        delay(1);
+    }
+    return true;
+}
+
+StreamSelector::StreamSelector(USBCDCEx& usbSerial, HardwareSerial& hardwareSerial):
     usbSerial_(usbSerial), hardwareSerial_(hardwareSerial) {
 }
 
 StreamSelector::~StreamSelector() {
 }
 
-void StreamSelector::setParams(int baudrate, int dataBits, int parity, int stopBits) {
-    uint32_t config = convertToSerialConfig(dataBits, parity, stopBits);
-    if (activeStream_ == ActiveStream::Hardware && (baudrate_ != baudrate || dataBits_ != dataBits || parity_ != parity || stopBits_ != stopBits)) {
-        baudrate_ = baudrate;
-        dataBits_ = dataBits;
-        parity_ = parity;
-        stopBits_ = stopBits;
-        //hardwareSerial_.end();
-        hardwareSerial_.begin(baudrate_, convertToSerialConfig(dataBits, parity, stopBits));
-    }
-}
-
 void StreamSelector::setup() {
-    setActive(activeStream_, true);
+    usbSerial_.setTimeout(0);
+    usbSerial_.begin();
+    arduino_usb_event_handler_register_with(ARDUINO_USB_CDC_EVENTS, ARDUINO_USB_CDC_ANY_EVENT, &StreamSelector::usbEventCallback, this);
+
+    hardwareSerial_.setTimeout(0);
+    hardwareSerial_.onReceive(std::bind(&StreamSelector::hardwareSerialReceiveCallback, this));
+
+    appliedParams_ = getParams();
+    applyActive(requestedStream_);
 }
 
-void StreamSelector::setActive(ActiveStream activeStream, bool force) {
-    if (activeStream_ != activeStream || force) {
-        activeStream_ = activeStream;
-        if (activeStream_ == ActiveStream::USB) {
-            //hardwareSerial_.end();
-            usbSerial_.setTimeout(0);
-            usbSerial_.begin();
-            arduino_usb_event_handler_register_with(ARDUINO_USB_CDC_EVENTS, ARDUINO_USB_CDC_ANY_EVENT, &StreamSelector::usbEventCallback, this);
-        } else {
-            //usbSerial_.end();
-            hardwareSerial_.begin(baudrate_, convertToSerialConfig(dataBits_, parity_, stopBits_));
-            hardwareSerial_.setTimeout(1);
-            hardwareSerial_.onReceive(std::bind(&StreamSelector::hardwareSerialReceiveCallback, this));
-        }
+void StreamSelector::loop() {
+    // Apply requests made from the NimBLE host task
+    const ActiveStream requested = requestedStream_;
+    if (requested != activeStream_) {
+        applyActive(requested);
     }
-}
-
-Stream* StreamSelector::getStream() { return (activeStream_ == ActiveStream::USB) ? (Stream*)&usbSerial_ : (Stream*)&hardwareSerial_; }
-
-void StreamSelector::hardwareSerialReceiveCallback() {
-    if (activeStream_ != ActiveStream::Hardware) {
-        return;
-    }
-
-    auto bufSize = hardwareSerial_.available();
-    uint8_t buf[bufSize];
-    size_t count = hardwareSerial_.readBytes(buf, bufSize);
-    if (count > 0) {
-        auto written = txBuffer_.write(buf, count);
-        if (written < count) {
-            Serial.print("NUS Hardware Serial TX buffer overflow, dropped ");
-            Serial.print(count - written);
-            Serial.println(" bytes");
-        }
-    }
-}
-
-void StreamSelector::usbEventCallback(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
-    StreamSelector* streamSelector = (StreamSelector*)arg;
-    if (streamSelector->getActive() != StreamSelector::ActiveStream::USB) {
-        return;
-    }
-    if (event_base == ARDUINO_USB_CDC_EVENTS) {
-        arduino_usb_cdc_event_data_t *data = (arduino_usb_cdc_event_data_t *)event_data;
-        if (event_id == ARDUINO_USB_CDC_RX_EVENT) {
-            // Serial.print("NUS USB RX: ");
-            // Serial.print(data->rx.len);
-            // Serial.println(" bytes");
-            auto bufSize = data->rx.len;
-            uint8_t buf[bufSize];
-            size_t count = streamSelector->getStream()->readBytes(buf, bufSize);
-            if (count > 0) {
-                auto written = streamSelector->txBuffer_.write(buf, count);
-                if (written < count) {
-                    Serial.print("NUS USB TX buffer overflow, dropped ");
-                    Serial.print(count - written);
-                    Serial.println(" bytes");
-                }
+    if (paramsPending_) {
+        const SerialParams params = getParams();
+        paramsPending_ = false;
+        if (params != appliedParams_) {
+            appliedParams_ = params;
+            if (activeStream_ == ActiveStream::Hardware) {
+                beginHardwareSerial(appliedParams_);
             }
         }
-        else if (event_id == ARDUINO_USB_CDC_RX_OVERFLOW_EVENT) {
-            Serial.print("NUS USB RX overflow: ");
-            Serial.print(data->rx_overflow.dropped_bytes);
-            Serial.println(" bytes");
+    }
+
+    drainToStream();
+    reportDrops();
+}
+
+void StreamSelector::applyActive(ActiveStream activeStream) {
+    // Producers check activeStream_, so after this store no new data from the old stream is queued.
+    activeStream_ = activeStream;
+
+    // Drop whatever was queued for/from the previous stream (consumer side, safe from the loop task).
+    rxBuffer_.discard();
+    txBuffer_.discard();
+
+    if (activeStream == ActiveStream::Hardware) {
+        Log::out().println("NUS stream: Hardware, logging on UART0 disabled");
+        Log::out().flush();
+        Log::setEnabled(false);
+        beginHardwareSerial(appliedParams_);
+    } else {
+        SerialParams logParams;
+        logParams.baudrate = LogBaudrate;
+        beginHardwareSerial(logParams);
+        Log::setEnabled(true);
+        Log::out().println("NUS stream: USB");
+    }
+}
+
+void StreamSelector::beginHardwareSerial(const SerialParams& params) {
+    hardwareSerial_.flush();
+    hardwareSerial_.begin(params.baudrate, convertToSerialConfig(params.dataBits, params.parity, params.stopBits));
+    // Discard bytes received with the old settings
+    hardwareSerial_.flush(false);
+}
+
+void StreamSelector::requestActive(ActiveStream activeStream) {
+    requestedStream_ = activeStream;
+    // Wait for loop() so that data written after the switch is not discarded with the old stream's data
+    if (!waitFor([&] { return activeStream_ == activeStream; }, RequestTimeoutMs)) {
+        Log::out().println("NUS stream switch: timed out waiting for loop");
+    }
+}
+
+bool StreamSelector::requestParams(const SerialParams& params) {
+    if (!params.isValid()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(paramsMutex_);
+        params_ = params;
+    }
+    paramsPending_ = true;
+    if (!waitFor([&] { return !paramsPending_; }, RequestTimeoutMs)) {
+        Log::out().println("NUS set params: timed out waiting for loop");
+    }
+    return true;
+}
+
+SerialParams StreamSelector::getParams() const {
+    std::lock_guard<std::mutex> lock(paramsMutex_);
+    return params_;
+}
+
+size_t StreamSelector::writeToStream(const uint8_t* data, size_t length) {
+    size_t written = rxBuffer_.write(data, length);
+    if (written < length) {
+        droppedToStream_ += length - written;
+    }
+    return written;
+}
+
+void StreamSelector::drainToStream() {
+    if (rxBuffer_.isEmpty()) {
+        return;
+    }
+
+    size_t space;
+    if (activeStream_ == ActiveStream::USB) {
+        if (!usbSerial_.isOpen()) {
+            // Nobody listening on the USB port: drop, like a real serial line would
+            droppedToStream_ += rxBuffer_.discard();
+            return;
         }
+        space = usbSerial_.availableForWrite();
+        if (space == 0) {
+            // TinyUSB TX FIFO full: make sure a transfer is in flight. A flush can be lost
+            // (e.g. endpoint busy at the time), and without another one the FIFO never drains.
+            // USBCDC::write() does the same by flushing in a loop while the FIFO is full.
+            usbSerial_.flush();
+            return;
+        }
+    } else {
+        space = hardwareSerial_.availableForWrite();
+    }
+
+    uint8_t buf[256];
+    size_t count = rxBuffer_.peek(buf, std::min(space, sizeof(buf)));
+    if (count == 0) {
+        return;
+    }
+    size_t written = (activeStream_ == ActiveStream::USB)
+        ? usbSerial_.write(buf, count)
+        : hardwareSerial_.write(buf, count);
+    rxBuffer_.consume(written);
+}
+
+void StreamSelector::reportDrops() {
+    if (!Log::isEnabled()) {
+        return;
+    }
+    if (uint32_t n = droppedFromStream_.exchange(0)) {
+        Log::out().printf("NUS: dropped %u bytes from stream (TX buffer full)\n", n);
+    }
+    if (uint32_t n = droppedToStream_.exchange(0)) {
+        Log::out().printf("NUS: dropped %u bytes to stream (stream not open or too slow)\n", n);
+    }
+    if (uint32_t n = usbRxOverflow_.exchange(0)) {
+        Log::out().printf("NUS: USB RX overflow, %u bytes dropped\n", n);
+    }
+}
+
+// Runs in the UART event task
+void StreamSelector::hardwareSerialReceiveCallback() {
+    uint8_t buf[128];
+    while (hardwareSerial_.available() > 0) {
+        size_t count = hardwareSerial_.read(buf, sizeof(buf));
+        if (count == 0) {
+            break;
+        }
+        // Not the active stream (e.g. echo of log output): read and drop to keep the UART buffer empty
+        if (activeStream_ != ActiveStream::Hardware) {
+            continue;
+        }
+        size_t written = txBuffer_.write(buf, count);
+        if (written < count) {
+            droppedFromStream_ += count - written;
+        }
+    }
+}
+
+// Runs in the USB event task
+void StreamSelector::usbEventCallback(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
+    StreamSelector* self = static_cast<StreamSelector*>(arg);
+    if (event_base != ARDUINO_USB_CDC_EVENTS) {
+        return;
+    }
+    if (event_id == ARDUINO_USB_CDC_RX_EVENT) {
+        uint8_t buf[64];
+        size_t count;
+        while ((count = self->usbSerial_.read(buf, sizeof(buf))) > 0) {
+            // Not the active stream: read and drop so the CDC queue does not fill up with stale data
+            if (self->activeStream_ != ActiveStream::USB) {
+                continue;
+            }
+            size_t written = self->txBuffer_.write(buf, count);
+            if (written < count) {
+                self->droppedFromStream_ += count - written;
+            }
+        }
+    }
+    else if (event_id == ARDUINO_USB_CDC_RX_OVERFLOW_EVENT) {
+        auto data = static_cast<arduino_usb_cdc_event_data_t*>(event_data);
+        self->usbRxOverflow_ += data->rx_overflow.dropped_bytes;
     }
 }
 
 class NusRxCallbacks: public NimBLECharacteristicCallbacks {
-    public:
-        NusRxCallbacks(LED& statusLed, StreamSelector& streamSelector): statusLed_(statusLed), streamSelector_(streamSelector) {}
-    private:
-        void onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) override {
-            auto&& value = pCharacteristic->getValue();
-            if (value.length() > 0) {
-                statusLed_.blinkOnce(LedNusRxColor);
-                streamSelector_.getStream()->write(value.data(), value.length());
-                //Serial.print("NUS RX: ");
-                //Serial.print(written);
-                //Serial.println(" bytes buffered");
-            }
-        }
-    private:
-        StreamSelector& streamSelector_;
-        LED& statusLed_;
-    };
-    
-class NusTxCallbacks: public NimBLECharacteristicCallbacks {
 public:
-    NusTxCallbacks(StreamSelector& streamSelector, LED& statusLed): 
-        streamSelector_(streamSelector), statusLed_(statusLed) {}
-    
-    void onSubscribe(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo, uint16_t subValue) override
-    {
-        if (subValue > 0) {
-            isSubscribed_ = true;
-        } else {
-            isSubscribed_ = false;
+    NusRxCallbacks(LED& statusLed, StreamSelector& streamSelector): statusLed_(statusLed), streamSelector_(streamSelector) {}
+private:
+    void onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) override {
+        auto&& value = pCharacteristic->getValue();
+        if (value.length() > 0) {
+            statusLed_.blinkOnce(LedNusRxColor);
+            streamSelector_.writeToStream(value.data(), value.length());
         }
-        Serial.print("NUS TX subscription: ");
-        Serial.println(isSubscribed_ ? "subscribed" : "unsubscribed");    
     }
 
-    void setSubscribed(bool subscribed) { isSubscribed_ = subscribed; }
-    bool isSubscribed() const { return isSubscribed_; }
-    
-private:
-    StreamSelector& streamSelector_;
     LED& statusLed_;
-    bool isSubscribed_ {false};
+    StreamSelector& streamSelector_;
+};
+
+class NusTxCallbacks: public NimBLECharacteristicCallbacks {
+public:
+    void onSubscribe(NimBLECharacteristic* pCharacteristic, NimBLEConnInfo& connInfo, uint16_t subValue) override
+    {
+        const uint16_t connHandle = connInfo.getConnHandle();
+        if (subValue & 0x0001) {    // notifications enabled
+            subscribedConnHandle_ = connHandle;
+        } else {
+            uint16_t expected = connHandle;
+            subscribedConnHandle_.compare_exchange_strong(expected, BLE_HS_CONN_HANDLE_NONE);
+        }
+        Log::out().print("NUS TX subscription: ");
+        Log::out().println((subValue & 0x0001) ? "subscribed" : "unsubscribed");
+    }
+
+    uint16_t getSubscribedConnHandle() const { return subscribedConnHandle_; }
+    void clearSubscription() { subscribedConnHandle_ = BLE_HS_CONN_HANDLE_NONE; }
+
+private:
+    std::atomic<uint16_t> subscribedConnHandle_ {BLE_HS_CONN_HANDLE_NONE};
 };
 
 class NusExtStreamCallbacks: public NimBLECharacteristicCallbacks {
-    public:
-        NusExtStreamCallbacks(StreamSelector& streamSelector): streamSelector_(streamSelector) {}
-    private:
-        void onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) override {
-            String value = pCharacteristic->getValue();
-            streamSelector_.setActive(activeStreamFromString(value.c_str()));
-            Serial.print("NUS set stream: ");
-            Serial.println(activeStreamToString(streamSelector_.getActive()));
+public:
+    NusExtStreamCallbacks(StreamSelector& streamSelector): streamSelector_(streamSelector) {}
+private:
+    void onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) override {
+        String value = pCharacteristic->getValue();
+        StreamSelector::ActiveStream activeStream;
+        if (!activeStreamFromString(value.c_str(), activeStream)) {
+            Log::out().print("NUS set stream: invalid value ");
+            Log::out().println(value);
+            return;
         }
-        void onRead(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& connInfo) override {
-            String value = activeStreamToString(streamSelector_.getActive());
-            pCharacteristic->setValue(value);
-            Serial.print("NUS get stream: ");
-            Serial.println(value);
-        }
-    private:
-        StreamSelector& streamSelector_;
-    };
+        Log::out().print("NUS set stream: ");
+        Log::out().println(activeStreamToString(activeStream));
+        streamSelector_.requestActive(activeStream);
+    }
+    void onRead(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& connInfo) override {
+        String value = activeStreamToString(streamSelector_.getActive());
+        pCharacteristic->setValue(value);
+        Log::out().print("NUS get stream: ");
+        Log::out().println(value);
+    }
+
+    StreamSelector& streamSelector_;
+};
 
 class NusExtParamsCallbacks: public NimBLECharacteristicCallbacks {
 public:
@@ -273,57 +407,52 @@ private:
     void onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) override {
         String value = pCharacteristic->getValue().c_str(); // Format: baudrate,data bits,parity,stop bits
         StringSplitIterator it(value, ",");
-        String baudrate, dataBits, parity, stopBits;
-        Serial.print("NUS unparsed params: ");
-        Serial.println(value);
-        if (it.next(baudrate) && it.next(dataBits) && it.next(parity) && it.next(stopBits)) {
-            Serial.print("NUS parsed params: ");
-            Serial.print(baudrate);
-            Serial.print(",");
-            Serial.print(dataBits);
-            Serial.print(",");
-            Serial.print(parity);
-            Serial.print(",");
-            Serial.println(stopBits);
-            streamSelector_.setParams(baudrate.toInt(), dataBits.toInt(), parityFromString(parity.c_str()), stopBits.toInt());
+        String baudrate, dataBits, parity, stopBits, extra;
+        Log::out().print("NUS set params: ");
+        Log::out().println(value);
+        if (!(it.next(baudrate) && it.next(dataBits) && it.next(parity) && it.next(stopBits)) || it.next(extra)) {
+            Log::out().println("NUS set params: invalid format");
+            return;
         }
-        else {
-            Serial.println("NUS set params: invalid format");
+        baudrate.trim(); dataBits.trim(); parity.trim(); stopBits.trim();
+
+        SerialParams params;
+        params.baudrate = baudrate.toInt() > 0 ? (uint32_t)baudrate.toInt() : 0;
+        params.dataBits = dataBits.toInt();
+        params.parity = parityFromString(parity.c_str());
+        params.stopBits = stopBits.toInt();
+        if (!streamSelector_.requestParams(params)) {
+            Log::out().println("NUS set params: invalid values, ignored");
         }
     }
     void onRead(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& connInfo) override {
-        uint32_t baudrate = streamSelector_.getBaudrate();
-        int dataBits = streamSelector_.getDataBits();
-        int parity = streamSelector_.getParity();
-        int stopBits = streamSelector_.getStopBits();
+        const SerialParams params = streamSelector_.getParams();
         String value;
-        value.concat(baudrate);
+        value.concat(params.baudrate);
         value.concat(",");
-        value.concat(dataBits);
+        value.concat(params.dataBits);
         value.concat(",");
-        value.concat(parityToString(parity));
+        value.concat(parityToString(params.parity));
         value.concat(",");
-        value.concat(stopBits);
-        Serial.print("NUS get params: ");
-        Serial.println(value);
+        value.concat(params.stopBits);
+        Log::out().print("NUS get params: ");
+        Log::out().println(value);
 
         pCharacteristic->setValue(value);
     }
-private:
+
     StreamSelector& streamSelector_;
 };
 
-NusService::NusService(StreamSelector& streamSelector, LED& statusLed) 
+NusService::NusService(StreamSelector& streamSelector, LED& statusLed)
     : streamSelector_(streamSelector), statusLed_(statusLed) {
 }
 
 NusService::~NusService() {
-    if (nusRxCallbacks_) {
-        delete nusRxCallbacks_;
-    }
-    if (nusTxCallbacks_) {
-        delete nusTxCallbacks_;
-    }
+    delete nusRxCallbacks_;
+    delete nusTxCallbacks_;
+    delete streamCallbacks_;
+    delete paramsCallbacks_;
 }
 
 void NusService::advertise(NimBLEAdvertising* advertising) {
@@ -332,35 +461,36 @@ void NusService::advertise(NimBLEAdvertising* advertising) {
 }
 
 void NusService::setup(NimBLEServer* server) {
+    server_ = server;
     service_ = server->createService(NusServiceUuid);
-    
+
     auto nusRxCharacteristic = service_->createCharacteristic(
         NusRxCharUuid,
         NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE_AUTHEN | NIMBLE_PROPERTY::WRITE_ENC
     );
     nusRxCallbacks_ = new NusRxCallbacks(statusLed_, streamSelector_);
     nusRxCharacteristic->setCallbacks(nusRxCallbacks_);
-    
+
     nusTxCharacteristic_ = service_->createCharacteristic(
         NusTxCharUuid,
         NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ_AUTHEN | NIMBLE_PROPERTY::READ_ENC
     );
-    nusTxCallbacks_ = new NusTxCallbacks(streamSelector_, statusLed_);
+    nusTxCallbacks_ = new NusTxCallbacks();
     nusTxCharacteristic_->setCallbacks(nusTxCallbacks_);
 
     extService_ = server->createService(NusExtServiceUuid);
 
     streamCharacteristic_ = extService_->createCharacteristic(
         NusExtStreamUuid,
-        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_AUTHEN | NIMBLE_PROPERTY::READ_ENC | 
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_AUTHEN | NIMBLE_PROPERTY::READ_ENC |
         NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_AUTHEN | NIMBLE_PROPERTY::WRITE_ENC
     );
     streamCallbacks_ = new NusExtStreamCallbacks(streamSelector_);
     streamCharacteristic_->setCallbacks(streamCallbacks_);
-    
+
     paramsCharacteristic_ = extService_->createCharacteristic(
         NusExtParamsUuid,
-        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_AUTHEN | NIMBLE_PROPERTY::READ_ENC | 
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_AUTHEN | NIMBLE_PROPERTY::READ_ENC |
         NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_AUTHEN | NIMBLE_PROPERTY::WRITE_ENC
     );
     paramsCallbacks_ = new NusExtParamsCallbacks(streamSelector_);
@@ -369,27 +499,39 @@ void NusService::setup(NimBLEServer* server) {
     service_->start();
     extService_->start();
 
-    Serial.println("NUS Service initialized");
+    Log::out().println("NUS Service initialized");
 }
 
 void NusService::loop() {
+    streamSelector_.loop();
     handleSerialData();
 }
 
 void NusService::handleSerialData() {
-    if (!streamSelector_.getTxBuffer().isEmpty()) {
-        size_t count = streamSelector_.getTxBuffer().read(mtuBuffer_, mtuBufferSize_);
-        if (count > 0) {
-            int tries = 0;
-            while (!nusTxCharacteristic_->notify(mtuBuffer_, count) && tries < 10) {
-                delay(1);
-                tries++;
-            }
-            if (tries == 10) {
-                Serial.println("NUS TX notification failed");
-            }
-        }
+    RingBuffer& txBuffer = streamSelector_.getTxBuffer();
+    if (txBuffer.isEmpty()) {
+        return;
     }
-    
-    // try: https://github.com/Tirus42/Arduino-BLE-Remote/blob/63fa750f3a107f4e9e1632da58717147d136a5e7/arduino-library/src/AsyncBLECharacteristicWriter.cpp
+
+    const uint16_t connHandle = nusTxCallbacks_->getSubscribedConnHandle();
+    // Negotiated ATT MTU for this connection, 0 if it is gone
+    const uint16_t mtu = (connHandle != BLE_HS_CONN_HANDLE_NONE) ? server_->getPeerMTU(connHandle) : 0;
+    if (mtu <= 3) {
+        if (connHandle != BLE_HS_CONN_HANDLE_NONE) {
+            nusTxCallbacks_->clearSubscription();
+        }
+        // Nobody to send to: drop, like a real serial line would
+        txBuffer.discard();
+        return;
+    }
+
+    const size_t chunkSize = std::min<size_t>(mtu - 3, MaxNotifySize);
+    for (int i = 0; i < MaxNotifiesPerLoop && !txBuffer.isEmpty(); i++) {
+        size_t count = txBuffer.peek(notifyBuffer_, chunkSize);
+        if (!nusTxCharacteristic_->notify(notifyBuffer_, count, connHandle)) {
+            // Usually out of NimBLE buffers: keep the data and retry on the next loop
+            break;
+        }
+        txBuffer.consume(count);
+    }
 }

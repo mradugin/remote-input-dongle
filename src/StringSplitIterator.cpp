@@ -9,7 +9,7 @@ bool StringSplitIterator::next(String& token) {
     if (pos_ >= 0)
     {
         int next = s_.indexOf(sep_, pos_);
-        if (next > 0)
+        if (next >= 0)
         {
             token = s_.substring(pos_, next);
             pos_ = next + sep_.length();

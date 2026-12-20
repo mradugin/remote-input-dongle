@@ -28,36 +28,46 @@ size_t RingBuffer::write(const uint8_t* data, size_t length) {
         memcpy(buffer_, data + firstChunk, toWrite - firstChunk);
     }
     
-    // Update write index atomically
-    writeIndex_.store((writeIndex + toWrite) % size_, std::memory_order_release);
+    writeIndex_.store((writeIndex + toWrite) % size_, std::memory_order_relaxed);
     available_.fetch_add(toWrite, std::memory_order_release);
     
     return toWrite;
 }
 
-size_t RingBuffer::read(uint8_t* data, size_t length) {
+size_t RingBuffer::peek(uint8_t* data, size_t length) const {
     if (length == 0) return 0;
-    
+
     size_t available = availableForRead();
     if (available == 0) return 0;
-    
+
     size_t toRead = std::min(length, available);
     size_t readIndex = readIndex_.load(std::memory_order_relaxed);
-    
+
     // Read data in one or two chunks (if wrapping around)
     size_t firstChunk = std::min(toRead, size_ - readIndex);
     memcpy(data, buffer_ + readIndex, firstChunk);
-    
+
     if (firstChunk < toRead) {
         // Wrap around to beginning of buffer
         memcpy(data + firstChunk, buffer_, toRead - firstChunk);
     }
-    
-    // Update read index atomically
-    readIndex_.store((readIndex + toRead) % size_, std::memory_order_release);
-    available_.fetch_sub(toRead, std::memory_order_release);
-    
+
     return toRead;
+}
+
+size_t RingBuffer::consume(size_t length) {
+    size_t toConsume = std::min(length, availableForRead());
+    if (toConsume == 0) return 0;
+
+    size_t readIndex = readIndex_.load(std::memory_order_relaxed);
+    readIndex_.store((readIndex + toConsume) % size_, std::memory_order_relaxed);
+    available_.fetch_sub(toConsume, std::memory_order_release);
+
+    return toConsume;
+}
+
+size_t RingBuffer::read(uint8_t* data, size_t length) {
+    return consume(peek(data, length));
 }
 
 size_t RingBuffer::availableForWrite() const {
@@ -66,12 +76,6 @@ size_t RingBuffer::availableForWrite() const {
 
 size_t RingBuffer::availableForRead() const {
     return available_.load(std::memory_order_acquire);
-}
-
-void RingBuffer::clear() {
-    readIndex_.store(0, std::memory_order_relaxed);
-    writeIndex_.store(0, std::memory_order_relaxed);
-    available_.store(0, std::memory_order_relaxed);
 }
 
 bool RingBuffer::isEmpty() const {

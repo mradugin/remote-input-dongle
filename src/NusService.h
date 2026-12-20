@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <mutex>
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <NimBLEServer.h>
@@ -10,7 +11,7 @@
 class LED;
 class Stream;
 
-class USBCDC;
+class USBCDCEx;
 class HardwareSerial;
 
 class NusRxCallbacks;
@@ -18,6 +19,27 @@ class NusTxCallbacks;
 class NusExtParamsCallbacks;
 class NusExtStreamCallbacks;
 
+struct SerialParams {
+    uint32_t baudrate {115200};
+    int dataBits {8};
+    int parity {0};
+    int stopBits {1};
+
+    bool isValid() const;
+    bool operator==(const SerialParams& other) const {
+        return baudrate == other.baudrate && dataBits == other.dataBits &&
+            parity == other.parity && stopBits == other.stopBits;
+    }
+    bool operator!=(const SerialParams& other) const { return !(*this == other); }
+};
+
+// Bridges NUS data to either the USB CDC port or the hardware UART.
+//
+// Threading:
+//  - stream -> BLE: USB / UART event tasks write into txBuffer_, NusService::loop() reads it.
+//  - BLE -> stream: NimBLE host task writes into rxBuffer_ (writeToStream), loop() writes it out.
+//  - Stream switches and UART parameter changes are requested from the NimBLE host task
+//    and applied in loop(), so the UART is never reconfigured while loop() is writing to it.
 class StreamSelector {
 public:
     enum class ActiveStream: uint8_t {
@@ -25,38 +47,65 @@ public:
         Hardware = 1
     };
 
-    StreamSelector(USBCDC& usbSerial, HardwareSerial& hardwareSerial);
+    // Baudrate UART0 uses for debug logs while USB is the active stream.
+    static constexpr uint32_t LogBaudrate {115200};
+
+    StreamSelector(USBCDCEx& usbSerial, HardwareSerial& hardwareSerial);
     ~StreamSelector();
 
+    // Call after Serial.begin() and USB.begin().
     void setup();
+    // Call from the Arduino loop task.
+    void loop();
 
-    void setActive(ActiveStream activeStream, bool force = false);
-    ActiveStream getActive() const { return activeStream_; }
+    // Called from the NimBLE host task. Waits briefly until loop() has applied the change.
+    void requestActive(ActiveStream activeStream);
+    ActiveStream getActive() const { return requestedStream_; }
 
-    void setParams(int baudrate, int dataBits, int parity, int stopBits);
+    // Called from the NimBLE host task. Returns false if params are invalid.
+    bool requestParams(const SerialParams& params);
+    SerialParams getParams() const;
 
-    int getBaudrate() const { return baudrate_; }
-    int getDataBits() const { return dataBits_; }
-    int getParity() const { return parity_; }
-    int getStopBits() const { return stopBits_; }
+    // Called from the NimBLE host task: queues data for the active stream.
+    // Never blocks: drops what does not fit and returns the number of bytes queued.
+    // (Blocking the host task stalls NimBLE's event queue; the BT controller then blocks
+    // on it with interrupts disabled and the interrupt watchdog resets the chip.)
+    size_t writeToStream(const uint8_t* data, size_t length);
 
-    Stream* getStream();
+    // Data received from the active stream, to be sent over BLE. Consumer: NusService::loop().
+    RingBuffer& getTxBuffer() { return txBuffer_; }
 
     static void usbEventCallback(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data);
     void hardwareSerialReceiveCallback();
 
-    RingBuffer& getTxBuffer() { return txBuffer_; }
 private:
-    static constexpr size_t RingBufferSize {2048};
-    RingBuffer txBuffer_{RingBufferSize};
+    static constexpr size_t TxBufferSize {4096};     // stream -> BLE
+    static constexpr size_t RxBufferSize {8192};     // BLE -> stream
+    // Max wait in the NimBLE host task for a stream switch / param change (write with response, rare)
+    static constexpr uint32_t RequestTimeoutMs {50};
 
-    USBCDC& usbSerial_;
+    void applyActive(ActiveStream activeStream);
+    void beginHardwareSerial(const SerialParams& params);
+    void drainToStream();
+    void reportDrops();
+
+    RingBuffer txBuffer_{TxBufferSize};     // stream -> BLE
+    RingBuffer rxBuffer_{RxBufferSize};     // BLE -> stream
+
+    USBCDCEx& usbSerial_;
     HardwareSerial& hardwareSerial_;
+
     std::atomic<ActiveStream> activeStream_ {ActiveStream::USB};
-    int baudrate_   {115200};
-    int dataBits_   {8};
-    int parity_     {0};
-    int stopBits_   {1};
+    std::atomic<ActiveStream> requestedStream_ {ActiveStream::USB};
+
+    mutable std::mutex paramsMutex_;
+    SerialParams params_;
+    SerialParams appliedParams_;    // loop task only
+    std::atomic<bool> paramsPending_ {false};
+
+    std::atomic<uint32_t> droppedFromStream_ {0};
+    std::atomic<uint32_t> droppedToStream_ {0};
+    std::atomic<uint32_t> usbRxOverflow_ {0};
 };
 
 // Nordic UART Service + Extended Service
@@ -72,37 +121,36 @@ public:
 
     NusService(StreamSelector& streamSelector, LED& statusLed);
     ~NusService();
-    
+
     void setup(NimBLEServer* server);
 
     void advertise(NimBLEAdvertising* advertising);
 
-    void setMTUBufferSize(size_t size) { 
-        mtuBufferSize_ = min(size, MaxMTUSize); 
-    }
-
     void loop();
 private:
     StreamSelector& streamSelector_;
-    
+
     LED& statusLed_;
 
+    NimBLEServer* server_ {nullptr};
     NimBLEService* service_ {nullptr};
     NimBLEService* extService_ {nullptr};
-    
+
     NusRxCallbacks* nusRxCallbacks_ {nullptr};
     NusTxCallbacks* nusTxCallbacks_ {nullptr};
     NimBLECharacteristic* nusTxCharacteristic_ {nullptr};
-    
+
     NusExtStreamCallbacks* streamCallbacks_ {nullptr};
     NimBLECharacteristic* streamCharacteristic_ {nullptr};
 
     NusExtParamsCallbacks* paramsCallbacks_ {nullptr};
     NimBLECharacteristic* paramsCharacteristic_ {nullptr};
 
-    static constexpr size_t MaxMTUSize {512};
-    uint8_t mtuBuffer_[MaxMTUSize];
-    size_t mtuBufferSize_ {MaxMTUSize};
+    // Max attribute value length is 512 bytes.
+    static constexpr size_t MaxNotifySize {512};
+    // Notifications sent per loop() call before yielding to the rest of the loop.
+    static constexpr int MaxNotifiesPerLoop {4};
+    uint8_t notifyBuffer_[MaxNotifySize];
 
     void handleSerialData();
 };

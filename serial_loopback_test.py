@@ -95,7 +95,7 @@ class SerialLoopbackTest:
     
     def port1_to_port2_worker(self):
         """Worker thread for sending data from port1 to port2."""
-        default_packet_size = 64
+        default_packet_size = self.min_buffer_size
         packet_count = 0
         
         while self.running:
@@ -142,7 +142,7 @@ class SerialLoopbackTest:
     
     def port2_to_port1_worker(self):
         """Worker thread for sending data from port2 to port1."""
-        default_packet_size = 1024
+        default_packet_size = self.min_buffer_size
         packet_count = 0
         
         while self.running:
@@ -237,7 +237,7 @@ class SerialLoopbackTest:
         if self.random_buffer_sizes:
             buffer_size_info = f" (random buffer sizes: {self.min_buffer_size}-{self.max_buffer_size} bytes)"
         else:
-            buffer_size_info = " (fixed buffer sizes: 64/1024 bytes)"
+            buffer_size_info = f" (fixed buffer sizes: {self.min_buffer_size} bytes)"
         
         print(f"\nStarting serial test: {direction_desc.get(self.direction, self.direction)}{buffer_size_info}")
         print(f"Test duration: {self.test_duration} seconds")
@@ -362,7 +362,7 @@ def main():
     if args.random_buffer_sizes:
         print(f"Buffer sizes: Random ({args.min_buffer_size}-{args.max_buffer_size} bytes)")
     else:
-        print("Buffer sizes: Fixed (64/1024 bytes)")
+        print(f"Buffer sizes: Fixed ({args.min_buffer_size} bytes)")
     print(f"Test duration: {args.duration} seconds")
     print("="*40)
     

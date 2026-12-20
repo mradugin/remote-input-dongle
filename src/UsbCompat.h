@@ -7,6 +7,7 @@ static const size_t MaxKeysInReport = 6;
 #ifdef ARDUINO_USB_MODE
 #include "USB.h"
 #include "USBCDC.h"
+#include "esp32-hal-tinyusb.h"
 #include "USBHIDKeyboard.h"
 #include "USBHIDMouse.h"
 
@@ -20,16 +21,22 @@ public:
     size_t readBytes(uint8_t *buffer, size_t size) override
     {
         if(itf >= MAX_USB_CDC_DEVICES || rx_queue == NULL){
-            return -1;
+            return 0;
         }
         uint8_t c = 0;
         size_t count = 0;
-        while(count < size && xQueueReceive(rx_queue, &c, _timeout * portTICK_PERIOD_MS)){
+        while(count < size && xQueueReceive(rx_queue, &c, pdMS_TO_TICKS(_timeout))){
             buffer[count++] = c;
         }
         return count;
     }
-    
+
+    // True when the host has the port open (DTR set), i.e. write() can make progress.
+    bool isOpen() const
+    {
+        return itf < MAX_USB_CDC_DEVICES && tud_cdc_n_connected(itf);
+    }
+
 };
 
 #else

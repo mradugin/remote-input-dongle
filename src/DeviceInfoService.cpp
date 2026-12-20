@@ -1,4 +1,5 @@
 #include "DeviceInfoService.h"
+#include "Log.h"
 
 // Device Information Service implementation
 DeviceInfoService::DeviceInfoService() {
@@ -46,7 +47,7 @@ void DeviceInfoService::setup(NimBLEServer* server) {
 
     disService->start();
     
-    Serial.println("Device Information Service initialized");
+    Log::out().println("Device Information Service initialized");
 }
 
 void DeviceInfoService::setSerialNumber(const String& serialNumber) {

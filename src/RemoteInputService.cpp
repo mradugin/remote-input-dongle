@@ -2,6 +2,7 @@
 #include "Led.h"
 #include "UsbCompat.h"
 #include "LedConfig.h"
+#include "Log.h"
 
 void KeyboardCallbacks::onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) {
     std::vector<uint8_t> value = pCharacteristic->getValue();
@@ -18,13 +19,13 @@ void KeyboardCallbacks::onWrite(NimBLECharacteristic *pCharacteristic, NimBLECon
             report.keys[i] = value[i + 1];
         }
 
-        Serial.print("Keyboard event: ");
-        Serial.print(report.modifiers);
+        Log::out().print("Keyboard event: ");
+        Log::out().print(report.modifiers);
         for (int i = 0; i < keysSize; i++) {
-            Serial.print(", ");
-            Serial.print(report.keys[i]);
+            Log::out().print(", ");
+            Log::out().print(report.keys[i]);
         }
-        Serial.println();
+        Log::out().println();
 
         keyboard_.sendReport(&report);
     }
@@ -41,16 +42,16 @@ void MouseCallbacks::onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnIn
         int8_t y = value[2];
         int8_t wheel = (value.size() > 3) ? value[3] : 0;
         int8_t pan = (value.size() > 4) ? value[4] : 0;
-        Serial.print("Mouse event: ");
-        Serial.print(buttons);
-        Serial.print(", ");
-        Serial.print(x);
-        Serial.print(", ");
-        Serial.print(y);
-        Serial.print(", ");
-        Serial.print(wheel);
-        Serial.print(", ");
-        Serial.println(pan);
+        Log::out().print("Mouse event: ");
+        Log::out().print(buttons);
+        Log::out().print(", ");
+        Log::out().print(x);
+        Log::out().print(", ");
+        Log::out().print(y);
+        Log::out().print(", ");
+        Log::out().print(wheel);
+        Log::out().print(", ");
+        Log::out().println(pan);
 
         mouse_.move(x, y, wheel, pan);
         if (buttons != 0) {
@@ -113,5 +114,5 @@ void RemoteInputService::setup(NimBLEServer* server) {
     
     service->start();
     
-    Serial.println("Remote Input Service initialized");
+    Log::out().println("Remote Input Service initialized");
 }

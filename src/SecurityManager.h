@@ -1,7 +1,7 @@
 #pragma once
 
 #include <mutex>
-#include <condition_variable>
+#include <optional>
 #include <Bounce2.h>
 #include <Arduino.h>
 #include <NimBLEDevice.h>
@@ -26,27 +26,34 @@ public:
     static String getDeviceSerialNumber();
 
 private:
+    // Numeric-comparison pairing confirmed with the boot button.
+    // request()/cancel() are called from the NimBLE host task and return immediately;
+    // loop() (Arduino loop task) types the PIN, waits for the button or timeout and
+    // answers the pairing request via NimBLEDevice::injectConfirmPasskey().
     class PairingConfirmation {
     public:
-        const unsigned long PAIRING_REQUEST_TIMEOUT = 30000;
+        // Below the 30 s SMP protocol timeout, so the answer still reaches the peer
+        static constexpr unsigned long PAIRING_REQUEST_TIMEOUT = 25000;
 
         PairingConfirmation(Bounce2::Button& confirmButton, LED& statusLed, USBHIDKeyboard& keyboard);
 
-        bool waitForConfirmation(uint32_t pin);
+        void request(const NimBLEConnInfo& connInfo, uint32_t pin);
+        void cancel(uint16_t connHandle);
         void loop();
 
     private:
         void complete(bool confirmed);
-        void writePin();
+        void writePin(uint32_t pin);
         void erasePin();
 
         std::mutex mutex_;
-        std::condition_variable cv_;
         bool isPairingRequested_{false};
-        bool isPairingConfirmed_{false};
+        bool isPinWritten_{false};
+        bool isCancelled_{false};
+        std::optional<NimBLEConnInfo> connInfo_;   // NimBLEConnInfo is not default-constructible
         unsigned long pairingRequestTime_{0};
         uint32_t pin_{0};
-        size_t pinStringLength_{0};
+        size_t pinStringLength_{0};    // loop task only
         Bounce2::Button& confirmButton_;
         LED& statusLed_;
         USBHIDKeyboard& keyboard_;

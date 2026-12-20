@@ -11,6 +11,7 @@
 #include "DeviceInfoService.h"
 #include "NusService.h"
 #include "SecurityManager.h"
+#include "Log.h"
 
 const uint8_t BootButtonPin = 0;  // ESP32-S3 boot button
 Bounce2::Button bootButton = Bounce2::Button();
@@ -30,7 +31,11 @@ StreamSelector streamSelector(usbSerial, Serial);
 NusService nusService(streamSelector, statusLed);
 
 void setup() {
-    Serial.begin(115200);
+    // UART0 doubles as the NUS hardware stream: give it buffers so writes from loop() don't block.
+    // Must be set before begin().
+    Serial.setRxBufferSize(1024);
+    Serial.setTxBufferSize(1024);
+    Serial.begin(StreamSelector::LogBaudrate);
     
 #ifdef ARDUINO_USB_MODE
     USB.productName("Remote Input Dongle");
@@ -64,7 +69,6 @@ void setup() {
     deviceInfoService.setup(server);
 
     nusService.setup(server);
-    nusService.setMTUBufferSize(NimBLEDevice::getMTU() - 3);
 
     statusLed.setMode(LedAdvertisingMode);
 
@@ -77,8 +81,8 @@ void setup() {
     advertising->setPreferredParams(6, 8);
     advertising->start();
     
-    Serial.print(deviceName);
-    Serial.println(" Dongle is Ready!");
+    Log::out().print(deviceName);
+    Log::out().println(" Dongle is Ready!");
 }
 
 void loop() {
