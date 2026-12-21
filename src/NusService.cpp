@@ -1,14 +1,11 @@
 #include "NusService.h"
 #include "Led.h"
-#include "UsbCompat.h"
+#include "UsbCdcPort.h"
 #include "LedConfig.h"
 #include "RingBuffer.h"
 #include "StringSplitIterator.h"
 #include "Log.h"
-#include <USBCDC.h>
 #include <HardwareSerial.h>
-
-extern esp_err_t arduino_usb_event_handler_register_with(esp_event_base_t event_base, int32_t event_id, esp_event_handler_t event_handler, void *event_handler_arg);
 
 enum Parity {
     ParityNone,
@@ -136,7 +133,7 @@ static bool waitFor(Done done, uint32_t timeoutMs) {
     return true;
 }
 
-StreamSelector::StreamSelector(USBCDCEx& usbSerial, HardwareSerial& hardwareSerial):
+StreamSelector::StreamSelector(UsbCdcPort& usbSerial, HardwareSerial& hardwareSerial):
     usbSerial_(usbSerial), hardwareSerial_(hardwareSerial) {
 }
 
@@ -144,10 +141,6 @@ StreamSelector::~StreamSelector() {
 }
 
 void StreamSelector::setup() {
-    usbSerial_.setTimeout(0);
-    usbSerial_.begin();
-    arduino_usb_event_handler_register_with(ARDUINO_USB_CDC_EVENTS, ARDUINO_USB_CDC_ANY_EVENT, &StreamSelector::usbEventCallback, this);
-
     hardwareSerial_.setTimeout(0);
     hardwareSerial_.onReceive(std::bind(&StreamSelector::hardwareSerialReceiveCallback, this));
 
@@ -172,6 +165,7 @@ void StreamSelector::loop() {
         }
     }
 
+    readFromUsb();
     drainToStream();
     reportDrops();
 }
@@ -257,7 +251,6 @@ void StreamSelector::drainToStream() {
         if (space == 0) {
             // TinyUSB TX FIFO full: make sure a transfer is in flight. A flush can be lost
             // (e.g. endpoint busy at the time), and without another one the FIFO never drains.
-            // USBCDC::write() does the same by flushing in a loop while the FIFO is full.
             usbSerial_.flush();
             return;
         }
@@ -286,8 +279,24 @@ void StreamSelector::reportDrops() {
     if (uint32_t n = droppedToStream_.exchange(0)) {
         Log::out().printf("NUS: dropped %u bytes to stream (stream not open or too slow)\n", n);
     }
-    if (uint32_t n = usbRxOverflow_.exchange(0)) {
-        Log::out().printf("NUS: USB RX overflow, %u bytes dropped\n", n);
+}
+
+void StreamSelector::readFromUsb() {
+    uint8_t buf[256];
+    if (activeStream_ != ActiveStream::USB) {
+        // Not the active stream: read and drop so the host is not blocked
+        while (usbSerial_.read(buf, sizeof(buf)) > 0) {
+        }
+        return;
+    }
+    // Take only what fits: the rest stays in TinyUSB, which then NAKs the host
+    size_t space;
+    while ((space = txBuffer_.availableForWrite()) > 0) {
+        size_t count = usbSerial_.read(buf, std::min(space, sizeof(buf)));
+        if (count == 0) {
+            break;
+        }
+        txBuffer_.write(buf, count);
     }
 }
 
@@ -307,32 +316,6 @@ void StreamSelector::hardwareSerialReceiveCallback() {
         if (written < count) {
             droppedFromStream_ += count - written;
         }
-    }
-}
-
-// Runs in the USB event task
-void StreamSelector::usbEventCallback(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data) {
-    StreamSelector* self = static_cast<StreamSelector*>(arg);
-    if (event_base != ARDUINO_USB_CDC_EVENTS) {
-        return;
-    }
-    if (event_id == ARDUINO_USB_CDC_RX_EVENT) {
-        uint8_t buf[64];
-        size_t count;
-        while ((count = self->usbSerial_.read(buf, sizeof(buf))) > 0) {
-            // Not the active stream: read and drop so the CDC queue does not fill up with stale data
-            if (self->activeStream_ != ActiveStream::USB) {
-                continue;
-            }
-            size_t written = self->txBuffer_.write(buf, count);
-            if (written < count) {
-                self->droppedFromStream_ += count - written;
-            }
-        }
-    }
-    else if (event_id == ARDUINO_USB_CDC_RX_OVERFLOW_EVENT) {
-        auto data = static_cast<arduino_usb_cdc_event_data_t*>(event_data);
-        self->usbRxOverflow_ += data->rx_overflow.dropped_bytes;
     }
 }
 
@@ -527,10 +510,6 @@ void NusService::handleSerialData() {
     for (int i = 0; i < MaxNotifiesPerLoop && !txBuffer.isEmpty(); i++) {
         size_t count = txBuffer.peek(notifyBuffer_, chunkSize);
         if (!nusTxCharacteristic_->notify(notifyBuffer_, count, connHandle)) {
-            // TEMP DEBUG
-            static uint32_t fails = 0, lastLog = 0;
-            fails++;
-            if (millis() - lastLog > 500) { lastLog = millis(); Log::out().printf("DBG notify failed, total %u (last size %u)\n", (unsigned)fails, (unsigned)count); }
             // Usually out of NimBLE buffers: keep the data and retry on the next loop
             break;
         }

@@ -11,7 +11,7 @@
 class LED;
 class Stream;
 
-class USBCDCEx;
+class UsbCdcPort;
 class HardwareSerial;
 
 class NusRxCallbacks;
@@ -36,7 +36,9 @@ struct SerialParams {
 // Bridges NUS data to either the USB CDC port or the hardware UART.
 //
 // Threading:
-//  - stream -> BLE: USB / UART event tasks write into txBuffer_, NusService::loop() reads it.
+//  - stream -> BLE: loop() (USB) or the UART event task (hardware) writes into txBuffer_,
+//    NusService::loop() reads it. USB data is only read from TinyUSB while txBuffer_ has room,
+//    so a fast USB host is slowed down (NAK) rather than losing data.
 //  - BLE -> stream: NimBLE host task writes into rxBuffer_ (writeToStream), loop() writes it out.
 //  - Stream switches and UART parameter changes are requested from the NimBLE host task
 //    and applied in loop(), so the UART is never reconfigured while loop() is writing to it.
@@ -50,7 +52,7 @@ public:
     // Baudrate UART0 uses for debug logs while USB is the active stream.
     static constexpr uint32_t LogBaudrate {115200};
 
-    StreamSelector(USBCDCEx& usbSerial, HardwareSerial& hardwareSerial);
+    StreamSelector(UsbCdcPort& usbSerial, HardwareSerial& hardwareSerial);
     ~StreamSelector();
 
     // Call after Serial.begin() and USB.begin().
@@ -75,7 +77,6 @@ public:
     // Data received from the active stream, to be sent over BLE. Consumer: NusService::loop().
     RingBuffer& getTxBuffer() { return txBuffer_; }
 
-    static void usbEventCallback(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data);
     void hardwareSerialReceiveCallback();
 
 private:
@@ -87,12 +88,13 @@ private:
     void applyActive(ActiveStream activeStream);
     void beginHardwareSerial(const SerialParams& params);
     void drainToStream();
+    void readFromUsb();
     void reportDrops();
 
     RingBuffer txBuffer_{TxBufferSize};     // stream -> BLE
     RingBuffer rxBuffer_{RxBufferSize};     // BLE -> stream
 
-    USBCDCEx& usbSerial_;
+    UsbCdcPort& usbSerial_;
     HardwareSerial& hardwareSerial_;
 
     std::atomic<ActiveStream> activeStream_ {ActiveStream::USB};
@@ -105,7 +107,6 @@ private:
 
     std::atomic<uint32_t> droppedFromStream_ {0};
     std::atomic<uint32_t> droppedToStream_ {0};
-    std::atomic<uint32_t> usbRxOverflow_ {0};
 };
 
 // Nordic UART Service + Extended Service

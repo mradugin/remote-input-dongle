@@ -8,7 +8,6 @@
 #include <NimBLEServer.h>
 #include <NimBLEUtils.h>
 #include "Led.h"
-#include "UsbCompat.h"
 #include "LedConfig.h"
 
 class LED;

@@ -1,5 +1,6 @@
 #include "SecurityManager.h"
 #include "Log.h"
+#include "USBHIDKeyboard.h"
 
 SecurityManager::SecurityManager(Bounce2::Button& confirmButton, LED& statusLed, USBHIDKeyboard& keyboard)
     : confirmButton_(confirmButton), statusLed_(statusLed), keyboard_(keyboard),

@@ -1,8 +1,9 @@
 #include "RemoteInputService.h"
 #include "Led.h"
-#include "UsbCompat.h"
 #include "LedConfig.h"
 #include "Log.h"
+
+static constexpr size_t MaxKeysInReport = sizeof(KeyReport::keys);
 
 void KeyboardCallbacks::onWrite(NimBLECharacteristic *pCharacteristic, NimBLEConnInfo& ) {
     std::vector<uint8_t> value = pCharacteristic->getValue();

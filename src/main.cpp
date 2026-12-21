@@ -5,7 +5,10 @@
 #include <NimBLEUtils.h>
 #include <FastLED.h>
 #include "Led.h"
-#include "UsbCompat.h"
+#include "USB.h"
+#include "USBHIDKeyboard.h"
+#include "USBHIDMouse.h"
+#include "UsbCdcPort.h"
 #include "LedConfig.h"
 #include "RemoteInputService.h"
 #include "DeviceInfoService.h"
@@ -20,7 +23,7 @@ LED statusLed;
 
 USBHIDKeyboard keyboard;
 USBHIDMouse mouse;
-USBCDCEx usbSerial;
+UsbCdcPort usbSerial;
 
 SecurityManager securityManager(bootButton, statusLed, keyboard);
 
@@ -37,11 +40,9 @@ void setup() {
     Serial.setTxBufferSize(1024);
     Serial.begin(StreamSelector::LogBaudrate);
     
-#ifdef ARDUINO_USB_MODE
     USB.productName("Remote Input Dongle");
     USB.manufacturerName("radugin.com");
     USB.begin();
-#endif
     
     streamSelector.setup();
 

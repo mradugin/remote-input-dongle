@@ -6,7 +6,8 @@
 #include <NimBLEUtils.h>
 #include <vector>
 
-#include "UsbCompat.h"
+#include "USBHIDKeyboard.h"
+#include "USBHIDMouse.h"
 
 class LED;
 
