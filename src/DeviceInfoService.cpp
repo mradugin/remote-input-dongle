@@ -45,7 +45,6 @@ void DeviceInfoService::setup(NimBLEServer* server) {
     );
     hardwareRevChar->setValue("1.0.0");
 
-    disService->start();
     
     Log::out().println("Device Information Service initialized");
 }

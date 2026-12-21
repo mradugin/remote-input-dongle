@@ -15,6 +15,9 @@ public:
     unsigned long blinkInterval_ {0};
 };
 
+// blinkOnce() and setMode() may be called from any task (e.g. NimBLE callbacks): they only
+// record the requested state. FastLED.show() runs only from loop() in the Arduino loop task,
+// because its RMT driver needs far more stack than the NimBLE host task has.
 class LED {
 public:
     void setup();
@@ -23,7 +26,9 @@ public:
     void loop();
 
 private:
-    CRGB led_;
+    CRGB led_;                          // FastLED buffer, loop task only
+    CRGB color_;                        // requested color, guarded by mutex_
+    bool dirty_ {false};                // color_ changed since last show, guarded by mutex_
     unsigned long oneTimeBlinkStart_ {0};
     LedMode ledMode_{CRGB::Black};
     bool ledState_ {false};

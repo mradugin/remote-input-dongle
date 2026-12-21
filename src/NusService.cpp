@@ -496,8 +496,6 @@ void NusService::setup(NimBLEServer* server) {
     paramsCallbacks_ = new NusExtParamsCallbacks(streamSelector_);
     paramsCharacteristic_->setCallbacks(paramsCallbacks_);
 
-    service_->start();
-    extService_->start();
 
     Log::out().println("NUS Service initialized");
 }
@@ -529,6 +527,10 @@ void NusService::handleSerialData() {
     for (int i = 0; i < MaxNotifiesPerLoop && !txBuffer.isEmpty(); i++) {
         size_t count = txBuffer.peek(notifyBuffer_, chunkSize);
         if (!nusTxCharacteristic_->notify(notifyBuffer_, count, connHandle)) {
+            // TEMP DEBUG
+            static uint32_t fails = 0, lastLog = 0;
+            fails++;
+            if (millis() - lastLog > 500) { lastLog = millis(); Log::out().printf("DBG notify failed, total %u (last size %u)\n", (unsigned)fails, (unsigned)count); }
             // Usually out of NimBLE buffers: keep the data and retry on the next loop
             break;
         }

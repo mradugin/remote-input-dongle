@@ -15,42 +15,46 @@ void LED::setup() {
 
 void LED::blinkOnce(CRGB color) {
     std::lock_guard<std::mutex> lock(mutex_);
-    led_ = color;
+    color_ = color;
     oneTimeBlinkStart_ = millis();
-    FastLED.show();
+    dirty_ = true;
 }
 
 void LED::setMode(LedMode mode) {
     std::lock_guard<std::mutex> lock(mutex_);
     ledMode_ = mode;
-    led_ = mode.onColor_;
+    color_ = mode.onColor_;
     lastBlinkTime_ = millis();
     ledState_ = true;
-    FastLED.show();
+    dirty_ = true;
 }
 
 void LED::loop() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (oneTimeBlinkStart_ != 0) {
-        if (oneTimeBlinkStart_ + ONE_TIME_BLINK_INTERVAL > millis()) {
+    CRGB color;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const unsigned long now = millis();
+        if (oneTimeBlinkStart_ != 0) {
+            if (now - oneTimeBlinkStart_ < ONE_TIME_BLINK_INTERVAL) {
+                // keep showing the one-time blink color
+            } else {
+                oneTimeBlinkStart_ = 0;
+                color_ = ledState_ || ledMode_.blinkInterval_ == 0 ? ledMode_.onColor_ : ledMode_.offColor_;
+                dirty_ = true;
+            }
+        }
+        if (oneTimeBlinkStart_ == 0 && ledMode_.blinkInterval_ > 0 && now - lastBlinkTime_ > ledMode_.blinkInterval_) {
+            ledState_ = !ledState_;
+            color_ = ledState_ ? ledMode_.onColor_ : ledMode_.offColor_;
+            lastBlinkTime_ = now;
+            dirty_ = true;
+        }
+        if (!dirty_) {
             return;
         }
-        else {
-            oneTimeBlinkStart_ = 0;
-        }
+        dirty_ = false;
+        color = color_;
     }
-    if (ledMode_.blinkInterval_ > 0) {
-        if (lastBlinkTime_ + ledMode_.blinkInterval_ < millis()) {
-            ledState_ = !ledState_;
-            led_ = ledState_ ? ledMode_.onColor_ : ledMode_.offColor_;
-            lastBlinkTime_ = millis();
-            FastLED.show();
-        }
-    }
-    else {
-        if (led_ != ledMode_.onColor_) {
-            led_ = ledMode_.onColor_;
-            FastLED.show();
-        }
-    }
-} 
+    led_ = color;
+    FastLED.show();
+}

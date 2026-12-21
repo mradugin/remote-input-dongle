@@ -112,7 +112,6 @@ void RemoteInputService::setup(NimBLEServer* server) {
     statusCallbacks_ = new StatusCallbacks();
     statusCharacteristic->setCallbacks(statusCallbacks_);
     
-    service->start();
     
     Log::out().println("Remote Input Service initialized");
 }

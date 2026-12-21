@@ -6,9 +6,9 @@
 #include <NimBLEUtils.h>
 #include <vector>
 
+#include "UsbCompat.h"
+
 class LED;
-class USBHIDKeyboard;
-class USBHIDMouse;
 
 class KeyboardCallbacks: public NimBLECharacteristicCallbacks {
 public:
