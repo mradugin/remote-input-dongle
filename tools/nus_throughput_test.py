@@ -4,6 +4,9 @@
 With --usb the dongle's USB CDC port is the stream. With --uart the NUS stream is
 switched to Hardware at --baud, and a USB-UART adapter wired to the dongle's UART0
 (GPIO43 TX, GPIO44 RX) is the other end; the USB stream is restored at the end.
+With --loopback no serial port is opened here: run usb_echo.py on the machine the
+dongle's USB port is plugged into, and data makes the round trip
+BLE -> USB -> echo -> USB -> BLE (e.g. to test another BLE central such as Windows).
 
 Both directions stream a known byte pattern at the same time, each at a target
 rate (0 = as fast as possible). Receivers check every byte against the pattern.
@@ -142,6 +145,8 @@ async def main():
     port = ap.add_mutually_exclusive_group(required=True)
     port.add_argument("--usb", help="dongle USB CDC port, e.g. /dev/cu.usbmodemXXXX")
     port.add_argument("--uart", help="USB-UART adapter wired to the dongle UART0, e.g. /dev/cu.usbserial-XXXX")
+    port.add_argument("--loopback", action="store_true",
+                      help="round trip through usb_echo.py running where the dongle's USB is plugged in")
     ap.add_argument("--baud", type=int, default=115200, help="UART baud rate with --uart (8N1)")
     ap.add_argument("--duration", type=float, default=15.0)
     ap.add_argument("--rates", default="0", help="KB/s per direction, comma list; 0 = max")
@@ -164,7 +169,7 @@ async def main():
         client._nus_cb = None
         chunk = client.services.get_characteristic(NUS_RX).max_write_without_response_size
         await client.start_notify(NUS_TX, lambda _s, d: client._nus_cb and client._nus_cb(d))
-        name = "USB" if args.usb else "UART"
+        name = "USB" if args.usb else "UART" if args.uart else "echo"
         baud = 115200
         if args.uart:
             baud = args.baud
@@ -175,13 +180,34 @@ async def main():
         print(f"Connected {dev.name}, MTU {client.mtu_size}, BLE write chunk {chunk}, "
               f"{name} chunk {args.usb_chunk}, {args.duration:.0f} s per run", flush=True)
         try:
-            await stream_runs(client, args, name, baud, chunk)
+            if args.loopback:
+                await loopback_runs(client, args, chunk)
+            else:
+                await stream_runs(client, args, name, baud, chunk)
         finally:
             if args.uart:
                 await client.write_gatt_char(EXT_PARAMS, b"115200,8,N,1", response=True)
                 await client.write_gatt_char(EXT_STREAM, b"USB", response=True)
                 print("\nRestored stream USB, 115200,8,N,1", flush=True)
     return 0
+
+
+async def loopback_runs(client, args, chunk):
+    for r in [float(x) * 1024 for x in args.rates.split(",")]:
+        back = Checker(PAT_A)
+        client._nus_cb = back.feed
+        sent = [0]
+        t0 = time.monotonic()
+        await ble_sender(client, chunk, r, args.duration, sent)
+        t = time.monotonic() - t0
+        last = -1
+        while back.received != last:
+            last = back.received
+            await asyncio.sleep(1.5)
+        client._nus_cb = None
+        print(f"\n=== {'max' if not r else f'{r / 1024:.0f} KB/s'} loopback (each direction)", flush=True)
+        print(fmt("round trip", r, t, sent[0], back)[0], flush=True)
+        await asyncio.sleep(1.0)
 
 
 async def stream_runs(client, args, name, baud, chunk):

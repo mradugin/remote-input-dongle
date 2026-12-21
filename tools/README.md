@@ -41,6 +41,19 @@ BLE writes wait for CoreBluetooth's `canSendWriteWithoutResponse`, like the app 
 Reference (Arduino-ESP32 4.0, MTU 515, macOS host), no loss: BLE→USB 29 KB/s,
 USB→BLE 30 KB/s, both at once 15 + 15 KB/s.
 
+### Testing from another BLE central (loopback)
+
+To test a central other than the machine the dongle is plugged into (e.g. a Windows PC),
+run `usb_echo.py` where the dongle's USB port is, and the throughput test with `--loopback`
+on the other machine. Data goes BLE → USB → echo → USB → BLE and is checked byte for byte.
+
+```bash
+# machine with the dongle's USB port
+.venv/bin/python tools/usb_echo.py --usb /dev/cu.usbmodemXXXX
+# BLE central (Windows: py -m pip install -r tools\requirements.txt)
+python tools/nus_throughput_test.py --loopback --rates 10,0
+```
+
 ## nus_uart_baud_test.py
 
 BLE NUS ↔ hardware UART across baud rates and packet sizes. Switches the NUS stream to
