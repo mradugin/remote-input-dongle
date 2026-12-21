@@ -61,7 +61,7 @@ public:
     // Call from the Arduino loop task.
     void loop();
 
-    static void advertise(NimBLEAdvertising* advertising);
+    static void advertise(NimBLEAdvertisementData& data);
 
     enum class EventType: uint8_t { Keyboard, Mouse };
     // Called from the NimBLE host task. Returns false if the queue is full (event dropped).

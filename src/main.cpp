@@ -3,6 +3,7 @@
 #include <NimBLEDevice.h>
 #include <NimBLEServer.h>
 #include <NimBLEUtils.h>
+#include "nimble/nimble/host/services/gap/include/services/gap/ble_svc_gap.h"
 #include <FastLED.h>
 #include "Led.h"
 #include "USB.h"
@@ -17,6 +18,7 @@
 #include "Log.h"
 
 const uint8_t BootButtonPin = 0;  // ESP32-S3 boot button
+const uint16_t AppearanceGenericHid = 0x03C0;  // Bluetooth SIG appearance "Generic HID"
 Bounce2::Button bootButton = Bounce2::Button();
 
 LED statusLed;
@@ -73,13 +75,26 @@ void setup() {
 
     statusLed.setMode(LedAdvertisingMode);
 
+    // Shown as the device category (icon) by Windows and others; 0 means unknown
+    ble_svc_gap_device_appearance_set(AppearanceGenericHid);
+
+    // Advertising and scan response packets hold 31 bytes each, so they are built explicitly:
+    // advertisement = flags (3) + Remote Input service UUID (18) + appearance (4),
+    // scan response = complete name. The DIS and NUS UUIDs don't fit; the app scans for the
+    // Remote Input or the NUS UUID, so the Remote Input one is enough. (Adding everything to one
+    // packet silently dropped the name, and Windows then listed an "Unknown device".)
+    NimBLEAdvertisementData advertisementData;
+    advertisementData.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+    RemoteInputService::advertise(advertisementData);
+    advertisementData.setAppearance(AppearanceGenericHid);
+
+    NimBLEAdvertisementData scanResponseData;
+    scanResponseData.setName(deviceName.c_str());
+
     auto advertising = server->getAdvertising();
-    DeviceInfoService::advertise(advertising);
-    RemoteInputService::advertise(advertising);
-    nusService.advertise(advertising);
-    advertising->setName(deviceName.c_str());
+    advertising->setAdvertisementData(advertisementData);
+    advertising->setScanResponseData(scanResponseData);
     advertising->enableScanResponse(true);
-    advertising->setPreferredParams(6, 8);
     advertising->start();
     
     Log::out().print(deviceName);

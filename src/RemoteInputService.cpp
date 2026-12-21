@@ -134,8 +134,8 @@ void RemoteInputService::sendMouse(const Event& event) {
     mouse_.buttons(buttons);
 }
 
-void RemoteInputService::advertise(NimBLEAdvertising* advertising) {
-    advertising->addServiceUUID(RemoteInputServiceUuid);
+void RemoteInputService::advertise(NimBLEAdvertisementData& data) {
+    data.addServiceUUID(RemoteInputServiceUuid);
 }
 
 void RemoteInputService::setup(NimBLEServer* server) {

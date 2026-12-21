@@ -13,7 +13,6 @@ public:
     void setup(NimBLEServer* server);
     void setSerialNumber(const String& serialNumber);
 
-    static void advertise(NimBLEAdvertising* advertising);
 private:
     static constexpr const char* DisServiceUuid         {"180A"};
     static constexpr const char* ManufacturerNameUuid   {"2A29"};

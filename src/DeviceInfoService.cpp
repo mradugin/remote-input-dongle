@@ -8,10 +8,6 @@ DeviceInfoService::DeviceInfoService() {
 DeviceInfoService::~DeviceInfoService() {
 }
 
-void DeviceInfoService::advertise(NimBLEAdvertising* advertising) {
-    advertising->addServiceUUID(DisServiceUuid);
-}
-
 void DeviceInfoService::setup(NimBLEServer* server) {
     auto disService = server->createService(DisServiceUuid);
 
