@@ -68,6 +68,8 @@ private:
         void onDisconnect(NimBLEServer* server, NimBLEConnInfo& connInfo, int reason) override;
         void onConfirmPassKey(NimBLEConnInfo& connInfo, uint32_t pin) override;
         void onAuthenticationComplete(NimBLEConnInfo& connInfo) override;
+        void onConnParamsUpdate(NimBLEConnInfo& connInfo) override;
+        void onPhyUpdate(NimBLEConnInfo& connInfo, uint8_t txPhy, uint8_t rxPhy) override;
 
         LED& statusLed_;
         PairingConfirmation& pairingConfirmation_;

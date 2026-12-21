@@ -165,8 +165,16 @@ SecurityManager::ServerCallbacks::ServerCallbacks(LED& statusLed, PairingConfirm
 void SecurityManager::ServerCallbacks::onConnect(NimBLEServer* server, NimBLEConnInfo& connInfo) {
     Log::out().println("Device connected");
 
-    // Update connection parameters for better performance
-    server->updateConnParams(connInfo.getConnHandle(), 6, 7, 0, 500);
+    const uint16_t connHandle = connInfo.getConnHandle();
+    Log::out().printf("Connection interval %.2f ms\n", connInfo.getConnInterval() * 1.25f);
+
+    // Throughput: short connection interval and LE Data Length Extension (251-byte
+    // link-layer packets instead of 27); 2M PHY is requested after authentication, since
+    // only one link-layer procedure can run at a time. The central decides; these are requests.
+    // Interval 15-30 ms: Apple's accessory guidelines require min >= 15 ms and
+    // max >= min + 15 ms, and macOS/iOS reject requests outside them.
+    server->updateConnParams(connHandle, 12, 24, 0, 500);
+    server->setDataLen(connHandle, 251);
 
     NimBLEDevice::startSecurity(connInfo.getConnHandle());
 }
@@ -200,6 +208,8 @@ void SecurityManager::ServerCallbacks::onAuthenticationComplete(NimBLEConnInfo& 
         server_->disconnect(connInfo);
     } else {
         statusLed_.setMode(LedConnectedMode);
+        server_->updatePhy(connInfo.getConnHandle(), BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK,
+            BLE_GAP_LE_PHY_CODED_ANY);
         if (serviceChangedPending_.exchange(false)) {
             // Only queues the indication; NVS is written from loop()
             server_->sendServiceChangedIndication();
@@ -207,6 +217,15 @@ void SecurityManager::ServerCallbacks::onAuthenticationComplete(NimBLEConnInfo& 
             Log::out().println("Sent Service Changed");
         }
     }
+}
+
+void SecurityManager::ServerCallbacks::onConnParamsUpdate(NimBLEConnInfo& connInfo) {
+    Log::out().printf("Connection interval %.2f ms, latency %u, timeout %u ms\n",
+        connInfo.getConnInterval() * 1.25f, connInfo.getConnLatency(), connInfo.getConnTimeout() * 10);
+}
+
+void SecurityManager::ServerCallbacks::onPhyUpdate(NimBLEConnInfo& connInfo, uint8_t txPhy, uint8_t rxPhy) {
+    Log::out().printf("PHY tx %uM rx %uM\n", txPhy, rxPhy);
 }
 
 // Device serial number generation
