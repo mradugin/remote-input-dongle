@@ -27,7 +27,6 @@ The Remote Input Dongle acts as a bridge between your mobile device and computer
 ### Supported Boards
 
 - **Waveshare ESP32-S3-Zero** (primary target)
-- **MHet ESP32 DevKit** (debugging only - no native USB support)
 
 > **Note**: Firmware can be easily adapted to support other ESP32-S3 boards.
 
@@ -117,3 +116,7 @@ Follow the instructions in the Remote Input App to capture and forward keyboard 
 | **TX** | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` | Notify | Sends data from USB serial to BLE |
 
 > **Note**: All characteristics are authenticated and encrypted for security.
+
+## Testing
+
+Host-side test tools for the Nordic UART Service bridge (packet sizes, throughput, hardware UART) are in [tools/](tools/README.md).

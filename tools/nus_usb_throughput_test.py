@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Bidirectional streaming throughput test: BLE NUS <-> dongle USB CDC.
+
+Both directions stream a known byte pattern at the same time, each at a target
+rate (0 = as fast as possible). Receivers check every byte against the pattern.
+Reports achieved throughput, lost/corrupt bytes and the first mismatch offset.
+
+BLE writes wait for CoreBluetooth's canSendWriteWithoutResponse, as the app does
+(bleak itself ignores it and CoreBluetooth then drops writes); --no-flow disables that.
+"""
+import argparse
+import asyncio
+import random
+import sys
+import threading
+import time
+
+import serial
+from bleak import BleakClient, BleakScanner
+
+NUS_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+
+FLOW = True
+PATTERN_LEN = 1 << 22
+PAT_A = random.Random(1).randbytes(PATTERN_LEN)  # BLE -> USB
+PAT_B = random.Random(2).randbytes(PATTERN_LEN)  # USB -> BLE
+
+
+def pat(p, off, n):
+    off %= PATTERN_LEN
+    out = p[off:off + n]
+    while len(out) < n:
+        out += p[:n - len(out)]
+    return out
+
+
+class Checker:
+    def __init__(self, p):
+        self.p = p
+        self.received = 0
+        self.mismatch = None
+        self.lock = threading.Lock()
+
+    def feed(self, data):
+        with self.lock:
+            if self.mismatch is None and data != pat(self.p, self.received, len(data)):
+                exp = pat(self.p, self.received, len(data))
+                i = next(i for i in range(len(data)) if data[i] != exp[i])
+                self.mismatch = self.received + i
+            self.received += len(data)
+
+
+async def ble_sender(client, chunk, rate, duration, sent):
+    t0 = time.monotonic()
+    end = t0 + duration
+    while time.monotonic() < end:
+        if rate:
+            ahead = sent[0] - rate * (time.monotonic() - t0)
+            if ahead > 0:
+                await asyncio.sleep(ahead / rate)
+                continue
+        if FLOW:
+            # Like the app: only write when CoreBluetooth can take it (bleak doesn't check)
+            # macOS/CoreBluetooth only; other backends write as fast as asked
+            per = getattr(client._backend, "_peripheral", None)
+            if per is not None and not per.canSendWriteWithoutResponse():
+                await asyncio.sleep(0.001)
+                continue
+        await client.write_gatt_char(NUS_RX, pat(PAT_A, sent[0], chunk), response=False)
+        sent[0] += chunk
+
+
+def usb_sender(ser, chunk, rate, duration, sent):
+    t0 = time.monotonic()
+    end = t0 + duration
+    while time.monotonic() < end:
+        if rate:
+            ahead = sent[0] - rate * (time.monotonic() - t0)
+            if ahead > 0:
+                time.sleep(min(ahead / rate, 0.05))
+                continue
+        sent[0] += ser.write(pat(PAT_B, sent[0], chunk))
+
+
+def usb_reader(ser, chk, stop):
+    while not stop.is_set():
+        d = ser.read(65536)
+        if d:
+            chk.feed(d)
+
+
+async def run(client, ser, rate_a, rate_b, chunk_ble, chunk_usb, duration, drain):
+    a, b = Checker(PAT_A), Checker(PAT_B)
+    client._nus_cb = b.feed
+    sa, sb = [0], [0]
+    stop = threading.Event()
+    rd = threading.Thread(target=usb_reader, args=(ser, a, stop), daemon=True)
+    rd.start()
+    loop = asyncio.get_running_loop()
+    t0 = time.monotonic()
+    tasks = []
+    if rate_a is not None:
+        tasks.append(ble_sender(client, chunk_ble, rate_a, duration, sa))
+    if rate_b is not None:
+        tasks.append(loop.run_in_executor(None, usb_sender, ser, chunk_usb, rate_b, duration, sb))
+    await asyncio.gather(*tasks)
+    t_send = time.monotonic() - t0
+    # let in-flight data arrive
+    last = (-1, -1)
+    while True:
+        await asyncio.sleep(drain)
+        cur = (a.received, b.received)
+        if cur == last:
+            break
+        last = cur
+    stop.set()
+    rd.join()
+    client._nus_cb = None
+    return t_send, (sa[0], a), (sb[0], b)
+
+
+def fmt(name, rate, t, sent, chk):
+    lost = sent - chk.received
+    s = (f"  {name}: target {'max' if not rate else f'{rate / 1024:.0f} KB/s':>9}  sent {sent / t / 1024:6.1f} KB/s"
+         f"  recv {chk.received / t / 1024:6.1f} KB/s  lost {lost:7d} B")
+    if chk.mismatch is not None:
+        s += f"  CORRUPT at {chk.mismatch}"
+    ok = lost == 0 and chk.mismatch is None
+    return s, ok
+
+
+async def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--usb", required=True, help="serial port, e.g. /dev/cu.usbmodemXXXX")
+    ap.add_argument("--duration", type=float, default=15.0)
+    ap.add_argument("--rates", default="0", help="KB/s per direction, comma list; 0 = max")
+    ap.add_argument("--mode", default="both", choices=["both", "a", "b"],
+                    help="a = BLE->USB only, b = USB->BLE only")
+    ap.add_argument("--usb-chunk", type=int, default=512)
+    ap.add_argument("--usb-rate", type=float, default=None, help="KB/s USB->BLE in both mode, 0 = max (default: same as --rates)")
+    ap.add_argument("--no-flow", action="store_true", help="ignore canSendWriteWithoutResponse")
+    args = ap.parse_args()
+    global FLOW
+    FLOW = not args.no_flow
+
+    dev = await BleakScanner.find_device_by_filter(
+        lambda d, a: (d.name or "").startswith("Remote Input") or NUS_SERVICE in a.service_uuids, timeout=15)
+    if not dev:
+        print("Dongle not found")
+        return 2
+    async with BleakClient(dev) as client:
+        client._nus_cb = None
+        chunk = client.services.get_characteristic(NUS_RX).max_write_without_response_size
+        await client.start_notify(NUS_TX, lambda _s, d: client._nus_cb and client._nus_cb(d))
+        print(f"Connected {dev.name}, MTU {client.mtu_size}, BLE write chunk {chunk}, "
+              f"USB chunk {args.usb_chunk}, {args.duration:.0f} s per run", flush=True)
+        with serial.Serial(args.usb, 115200, timeout=0.05, write_timeout=2) as ser:
+            await asyncio.sleep(0.3)
+            ser.reset_input_buffer()
+            for r in [float(x) * 1024 for x in args.rates.split(",")]:
+                ra = r if args.mode in ("both", "a") else None
+                rb = r if args.mode in ("both", "b") else None
+                if args.mode == "both" and args.usb_rate is not None:
+                    rb = args.usb_rate * 1024
+                t, (sa, a), (sb, b) = await run(client, ser, ra, rb, chunk, args.usb_chunk, args.duration, 1.0)
+                print(f"\n=== {'max' if not r else f'{r / 1024:.0f} KB/s'} {args.mode}", flush=True)
+                if ra is not None:
+                    print(fmt("BLE->USB", ra, t, sa, a)[0], flush=True)
+                if rb is not None:
+                    print(fmt("USB->BLE", rb, t, sb, b)[0], flush=True)
+                await asyncio.sleep(1.0)
+                ser.reset_input_buffer()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))
