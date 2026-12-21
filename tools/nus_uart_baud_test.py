@@ -116,7 +116,7 @@ async def run_case(client, rx, ser, baud, size, budget_s, chunk):
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--uart", required=True, help="USB-UART adapter port wired to the dongle TX/RX")
-    ap.add_argument("--bauds", default="9600,57600,115200,230400,460800,921600")
+    ap.add_argument("--bauds", default="9600,57600,115200,230400")
     ap.add_argument("--sizes", default="16,64,244,512,1024,2048")
     ap.add_argument("--budget", type=float, default=4.0,
                     help="approx seconds of UART time per case and direction")

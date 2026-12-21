@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Bidirectional streaming throughput test: BLE NUS <-> dongle USB CDC.
+"""Bidirectional streaming throughput test: BLE NUS <-> dongle USB CDC or hardware UART.
+
+With --usb the dongle's USB CDC port is the stream. With --uart the NUS stream is
+switched to Hardware at --baud, and a USB-UART adapter wired to the dongle's UART0
+(GPIO43 TX, GPIO44 RX) is the other end; the USB stream is restored at the end.
 
 Both directions stream a known byte pattern at the same time, each at a target
 rate (0 = as fast as possible). Receivers check every byte against the pattern.
@@ -21,6 +25,8 @@ from bleak import BleakClient, BleakScanner
 NUS_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+EXT_STREAM = "6b577401-599b-496c-9b72-b08603cc3df1"
+EXT_PARAMS = "6b577402-599b-496c-9b72-b08603cc3df1"
 
 FLOW = True
 PATTERN_LEN = 1 << 22
@@ -123,7 +129,7 @@ async def run(client, ser, rate_a, rate_b, chunk_ble, chunk_usb, duration, drain
 
 def fmt(name, rate, t, sent, chk):
     lost = sent - chk.received
-    s = (f"  {name}: target {'max' if not rate else f'{rate / 1024:.0f} KB/s':>9}  sent {sent / t / 1024:6.1f} KB/s"
+    s = (f"  {name:9s}: target {'max' if not rate else f'{rate / 1024:.0f} KB/s':>9}  sent {sent / t / 1024:6.1f} KB/s"
          f"  recv {chk.received / t / 1024:6.1f} KB/s  lost {lost:7d} B")
     if chk.mismatch is not None:
         s += f"  CORRUPT at {chk.mismatch}"
@@ -133,13 +139,17 @@ def fmt(name, rate, t, sent, chk):
 
 async def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--usb", required=True, help="serial port, e.g. /dev/cu.usbmodemXXXX")
+    port = ap.add_mutually_exclusive_group(required=True)
+    port.add_argument("--usb", help="dongle USB CDC port, e.g. /dev/cu.usbmodemXXXX")
+    port.add_argument("--uart", help="USB-UART adapter wired to the dongle UART0, e.g. /dev/cu.usbserial-XXXX")
+    ap.add_argument("--baud", type=int, default=115200, help="UART baud rate with --uart (8N1)")
     ap.add_argument("--duration", type=float, default=15.0)
     ap.add_argument("--rates", default="0", help="KB/s per direction, comma list; 0 = max")
     ap.add_argument("--mode", default="both", choices=["both", "a", "b"],
-                    help="a = BLE->USB only, b = USB->BLE only")
-    ap.add_argument("--usb-chunk", type=int, default=512)
-    ap.add_argument("--usb-rate", type=float, default=None, help="KB/s USB->BLE in both mode, 0 = max (default: same as --rates)")
+                    help="a = BLE->serial only, b = serial->BLE only")
+    ap.add_argument("--usb-chunk", type=int, default=512, help="serial write size")
+    ap.add_argument("--usb-rate", type=float, default=None,
+                    help="KB/s serial->BLE in both mode, 0 = max (default: same as --rates)")
     ap.add_argument("--no-flow", action="store_true", help="ignore canSendWriteWithoutResponse")
     args = ap.parse_args()
     global FLOW
@@ -154,9 +164,28 @@ async def main():
         client._nus_cb = None
         chunk = client.services.get_characteristic(NUS_RX).max_write_without_response_size
         await client.start_notify(NUS_TX, lambda _s, d: client._nus_cb and client._nus_cb(d))
+        name = "USB" if args.usb else "UART"
+        baud = 115200
+        if args.uart:
+            baud = args.baud
+            await client.write_gatt_char(EXT_STREAM, b"Hardware", response=True)
+            await client.write_gatt_char(EXT_PARAMS, f"{baud},8,N,1".encode(), response=True)
+            params = (await client.read_gatt_char(EXT_PARAMS)).decode()
+            print(f"Stream Hardware, params {params}", flush=True)
         print(f"Connected {dev.name}, MTU {client.mtu_size}, BLE write chunk {chunk}, "
-              f"USB chunk {args.usb_chunk}, {args.duration:.0f} s per run", flush=True)
-        with serial.Serial(args.usb, 115200, timeout=0.05, write_timeout=2) as ser:
+              f"{name} chunk {args.usb_chunk}, {args.duration:.0f} s per run", flush=True)
+        try:
+            await stream_runs(client, args, name, baud, chunk)
+        finally:
+            if args.uart:
+                await client.write_gatt_char(EXT_PARAMS, b"115200,8,N,1", response=True)
+                await client.write_gatt_char(EXT_STREAM, b"USB", response=True)
+                print("\nRestored stream USB, 115200,8,N,1", flush=True)
+    return 0
+
+
+async def stream_runs(client, args, name, baud, chunk):
+        with serial.Serial(args.usb or args.uart, baud, timeout=0.05, write_timeout=2) as ser:
             await asyncio.sleep(0.3)
             ser.reset_input_buffer()
             for r in [float(x) * 1024 for x in args.rates.split(",")]:
@@ -167,12 +196,11 @@ async def main():
                 t, (sa, a), (sb, b) = await run(client, ser, ra, rb, chunk, args.usb_chunk, args.duration, 1.0)
                 print(f"\n=== {'max' if not r else f'{r / 1024:.0f} KB/s'} {args.mode}", flush=True)
                 if ra is not None:
-                    print(fmt("BLE->USB", ra, t, sa, a)[0], flush=True)
+                    print(fmt(f"BLE->{name}", ra, t, sa, a)[0], flush=True)
                 if rb is not None:
-                    print(fmt("USB->BLE", rb, t, sb, b)[0], flush=True)
+                    print(fmt(f"{name}->BLE", rb, t, sb, b)[0], flush=True)
                 await asyncio.sleep(1.0)
                 ser.reset_input_buffer()
-    return 0
 
 
 if __name__ == "__main__":

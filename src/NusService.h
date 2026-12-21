@@ -20,6 +20,10 @@ class NusExtParamsCallbacks;
 class NusExtStreamCallbacks;
 
 struct SerialParams {
+    // Highest baud rate verified end to end. Above it a UART sender outruns BLE (~30 KB/s
+    // total) and, without RTS/CTS, the excess is dropped.
+    static constexpr uint32_t MaxBaudrate {230400};
+
     uint32_t baudrate {115200};
     int dataBits {8};
     int parity {0};

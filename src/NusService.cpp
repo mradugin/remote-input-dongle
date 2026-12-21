@@ -114,7 +114,7 @@ static bool activeStreamFromString(const char* value, StreamSelector::ActiveStre
 }
 
 bool SerialParams::isValid() const {
-    return baudrate > 0 && baudrate <= 5000000 &&
+    return baudrate > 0 && baudrate <= MaxBaudrate &&
         dataBits >= 5 && dataBits <= 8 &&
         (parity == ParityNone || parity == ParityOdd || parity == ParityEven) &&
         (stopBits == 1 || stopBits == 2);
