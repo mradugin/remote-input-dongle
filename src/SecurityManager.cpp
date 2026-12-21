@@ -173,7 +173,7 @@ void SecurityManager::ServerCallbacks::onConnect(NimBLEServer* server, NimBLECon
     // only one link-layer procedure can run at a time. The central decides; these are requests.
     // Interval 15-30 ms: Apple's accessory guidelines require min >= 15 ms and
     // max >= min + 15 ms, and macOS/iOS reject requests outside them.
-    server->updateConnParams(connHandle, 12, 24, 0, 500);
+    server->updateConnParams(connHandle, 12, 12, 0, 500);
     server->setDataLen(connHandle, 251);
 
     NimBLEDevice::startSecurity(connInfo.getConnHandle());
