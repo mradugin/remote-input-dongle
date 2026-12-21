@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <Bounce2.h>
@@ -71,7 +72,21 @@ private:
         LED& statusLed_;
         PairingConfirmation& pairingConfirmation_;
         NimBLEServer* server_;
+
+    public:
+        // Set at boot when this firmware has not told a peer about its GATT table yet
+        std::atomic<bool> serviceChangedPending_ {false};
+        // Set from the NimBLE host task once the indication was sent; loop() persists it
+        std::atomic<bool> serviceChangedSent_ {false};
     };
+
+    // Bonded centrals (macOS, iOS) cache the GATT table. After flashing firmware whose
+    // services differ, they keep using the stale table and new characteristics are invisible.
+    // So the first time a new firmware build (by ELF SHA-256) has an authenticated peer,
+    // it sends a Service Changed indication, which makes the peer rediscover.
+    void checkFirmwareChanged();
+    void saveFirmwareId();
+    String firmwareId_;
 
     void setupSecurity(NimBLEServer* server);
 

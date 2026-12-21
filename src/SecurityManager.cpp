@@ -1,6 +1,11 @@
 #include "SecurityManager.h"
 #include "Log.h"
 #include "USBHIDKeyboard.h"
+#include <Preferences.h>
+#include <esp_app_desc.h>
+
+static constexpr const char* PrefsNamespace {"security"};
+static constexpr const char* PrefsFirmwareKey {"gatt_fw"};
 
 SecurityManager::SecurityManager(Bounce2::Button& confirmButton, LED& statusLed, USBHIDKeyboard& keyboard)
     : confirmButton_(confirmButton), statusLed_(statusLed), keyboard_(keyboard),
@@ -15,10 +20,37 @@ SecurityManager::~SecurityManager() {
 
 void SecurityManager::setup(NimBLEServer* server) {
     setupSecurity(server);
+    checkFirmwareChanged();
 }
 
 void SecurityManager::loop() {
     pairingConfirmation_.loop();
+    if (serverCallbacks_->serviceChangedSent_.exchange(false)) {
+        saveFirmwareId();
+    }
+}
+
+void SecurityManager::checkFirmwareChanged() {
+    char sha[17];
+    esp_app_get_elf_sha256(sha, sizeof(sha));
+    firmwareId_ = sha;
+
+    Preferences prefs;
+    prefs.begin(PrefsNamespace, true);
+    const String saved = prefs.getString(PrefsFirmwareKey, "");
+    prefs.end();
+
+    if (saved != firmwareId_) {
+        Log::out().printf("New firmware %s (was %s): will send Service Changed\n", sha, saved.c_str());
+        serverCallbacks_->serviceChangedPending_ = true;
+    }
+}
+
+void SecurityManager::saveFirmwareId() {
+    Preferences prefs;
+    prefs.begin(PrefsNamespace, false);
+    prefs.putString(PrefsFirmwareKey, firmwareId_);
+    prefs.end();
 }
 
 void SecurityManager::setupSecurity(NimBLEServer* server) {
@@ -168,6 +200,12 @@ void SecurityManager::ServerCallbacks::onAuthenticationComplete(NimBLEConnInfo& 
         server_->disconnect(connInfo);
     } else {
         statusLed_.setMode(LedConnectedMode);
+        if (serviceChangedPending_.exchange(false)) {
+            // Only queues the indication; NVS is written from loop()
+            server_->sendServiceChangedIndication();
+            serviceChangedSent_ = true;
+            Log::out().println("Sent Service Changed");
+        }
     }
 }
 

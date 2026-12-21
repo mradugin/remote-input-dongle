@@ -90,6 +90,7 @@ void loop() {
     bootButton.update();
     statusLed.loop();
     securityManager.loop();
+    remoteInputService.loop();
     nusService.loop();
 
     yield();

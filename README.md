@@ -107,6 +107,7 @@ Follow the instructions in the Remote Input App to capture and forward keyboard 
 | **Keyboard** | `9eeba577-04b8-4dc6-aeef-a9ac12eddb68` | Write-only | Sends individual key events to USB |
 | **Mouse** | `9eeba577-04b8-4dc6-aeef-a9ac12eddb69` | Write-only | Sends mouse movement and button events to USB |
 | **Status** | `9eeba577-04b8-4dc6-aeef-a9ac12eddb6a` | Read-only | Returns device status (1 = ready) |
+| **HID stats** | `9eeba577-04b8-4dc6-aeef-a9ac12eddb6b` | Read-only | Counters since boot, 3 × uint32 little-endian: keyboard events, mouse events, events dropped (queue full) |
 
 #### Nordic UART Service (UUID: `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`)
 
