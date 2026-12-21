@@ -438,6 +438,10 @@ NusService::~NusService() {
     delete paramsCallbacks_;
 }
 
+void NusService::advertise(NimBLEAdvertisementData& data) {
+    data.addServiceUUID(NusServiceUuid);
+}
+
 void NusService::setup(NimBLEServer* server) {
     server_ = server;
     service_ = server->createService(NusServiceUuid);

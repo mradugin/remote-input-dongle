@@ -130,6 +130,8 @@ public:
     void setup(NimBLEServer* server);
 
     void loop();
+
+    static void advertise(NimBLEAdvertisementData& data);
 private:
     StreamSelector& streamSelector_;
 

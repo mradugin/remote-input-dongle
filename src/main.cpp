@@ -78,18 +78,21 @@ void setup() {
     // Shown as the device category (icon) by Windows and others; 0 means unknown
     ble_svc_gap_device_appearance_set(AppearanceGenericHid);
 
-    // Advertising and scan response packets hold 31 bytes each, so they are built explicitly:
-    // advertisement = flags (3) + Remote Input service UUID (18) + appearance (4),
-    // scan response = complete name. The DIS and NUS UUIDs don't fit; the app scans for the
-    // Remote Input or the NUS UUID, so the Remote Input one is enough. (Adding everything to one
-    // packet silently dropped the name, and Windows then listed an "Unknown device".)
+    // Advertising and scan response packets hold 31 bytes each, so they are built explicitly
+    // (adding everything to one packet silently dropped the name, and Windows then listed an
+    // "Unknown device"):
+    //   advertisement = flags (3) + NUS service UUID (18) + appearance (4) = 25,
+    //   scan response = Remote Input service UUID (18) + shortened name (2 + 11) = 31.
+    // NUS goes in the advertisement so generic NUS apps that filter on it find the dongle.
+    // The complete name ("Remote Input 0224") is the GAP device name, read after connecting.
     NimBLEAdvertisementData advertisementData;
     advertisementData.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
-    RemoteInputService::advertise(advertisementData);
+    NusService::advertise(advertisementData);
     advertisementData.setAppearance(AppearanceGenericHid);
 
     NimBLEAdvertisementData scanResponseData;
-    scanResponseData.setName(deviceName.c_str());
+    RemoteInputService::advertise(scanResponseData);
+    scanResponseData.setShortName((String("RInput ") + SecurityManager::getDeviceSerialNumber()).c_str());
 
     auto advertising = server->getAdvertising();
     advertising->setAdvertisementData(advertisementData);
